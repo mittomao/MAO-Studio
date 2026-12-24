@@ -1,0 +1,17 @@
+node_modules
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+out
+out/
+dist/
+renders/
+tmp/
+*.tmp.*
+*.log
+*.tsbuildinfo
+.playwright-mcp/
+coverage/
+.env

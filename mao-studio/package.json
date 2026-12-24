@@ -1,0 +1,64 @@
+{
+  "name": "explainer-video",
+  "version": "4.0.0",
+  "description": "Replicate 100+ iconic YouTube 3D & animation channels (Vox, Kurzgesagt, Fern, 3Blue1Brown, LEMMiNO, Branch Education) and explore developer 3D launch styles in pure Three.js/Canvas code ($0 AI generation cost).",
+  "type": "module",
+  "bin": {
+    "explainer-video": "./core/cli.mjs"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "MAO STUDIO",
+    "url": "https://localhost/mao-studio"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://localhost/mao-studio"
+  },
+  "homepage": "http://localhost:4173/",
+  "keywords": [
+    "explainer-video",
+    "motion-graphics",
+    "google-antigravity",
+    "antigravity-plugin",
+    "agent-skills",
+    "claude-code",
+    "codex",
+    "faceless-youtube",
+    "youtube-animation",
+    "3d-explainer",
+    "vox-style",
+    "kurzgesagt-style",
+    "kinetic-typography",
+    "code-animation",
+    "threejs",
+    "canvas"
+  ],
+  "scripts": {
+    "dev": "node core/studio/dev.mjs",
+    "build": "vite build",
+    "render": "node core/render/render-video.mjs",
+    "readcheck": "node core/render/readcheck.mjs",
+    "serve": "node core/render/server.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "mcp": "node core/mcp/server.mjs",
+    "test": "node core/tests/run-all-tests.mjs"
+  },
+  "dependencies": {
+    "@radix-ui/react-tabs": "^1.2.6",
+    "lucide-react": "^1.96.0",
+    "playwright-core": "^1.50.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
