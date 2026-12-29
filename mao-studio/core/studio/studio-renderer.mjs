@@ -7,7 +7,7 @@ import { REPO_ROOT, resolvePythonBin, startStaticServer } from "./../render/serv
 import { renderExplainer } from "./../render/render-video.mjs";
 import { runReadcheck } from "./../render/readcheck.mjs";
 import { launchHeadlessBrowser, resolveTargetUrl } from "./../render/browser.mjs";
-import { generateSceneVisualsJsWithGemini, reviewFramesWithGeminiVision, editVideoWithGemini, getGeminiConfig } from "./gemini-agent.mjs";
+import { generateSceneVisualsJsWithGemini, reviewFramesWithGeminiVision, editVideoWithGemini, getGeminiConfig, resolveStyleGuide } from "./gemini-agent.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -89,10 +89,8 @@ function fmtSec(sec) {
 }
 
 const helper = {
-  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => {
-    if (Math.abs(w) > st.W * 0.72 && Math.abs(h) > topH * 0.72) return;
-    box(x, y, w, h, fill, stroke, lw, r);
-  },
+  palette: TPL_PALETTE,
+  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => box(x, y, w, h, fill, stroke, lw, r),
   oval: (x, y, rx, ry, fill, stroke = null, w = 3) => oval(x, y, rx, ry, fill, stroke, w),
   spring: (val) => spring(val, { stiffness: 220, damping: 18 }),
   stickActor: () => {},
@@ -268,7 +266,7 @@ st.start((t) => {
 </html>`;
 }
 
-function buildSceneHtml({ id, title, bgm, scenes, totalDuration, customVisualJs = null, style = "auto", env = "street" }) {
+function buildSceneHtml({ id, title, bgm, scenes, totalDuration, customVisualJs = null, style = "auto", env = "street", stylePalette = [] }) {
   const scenesJson = JSON.stringify(scenes);
   const isBilingual = style === "bilingual-shadowing-reel" || scenes.some((s) => Boolean(s.viText));
   if (isBilingual) {
@@ -288,6 +286,7 @@ import { ExplainerStage } from "/core/runtime/stage.js";
 import { TAU, spring, smoothstep } from "/core/runtime/motion.js";
 
 const SCENES = ${scenesJson};
+const TPL_PALETTE = ${JSON.stringify(stylePalette)};
 const st = new ExplainerStage({
   id: ${JSON.stringify(id)},
   title: ${JSON.stringify(title)},
@@ -361,10 +360,8 @@ const PALETTES = {
 };
 
 const helper = {
-  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => {
-    if (Math.abs(w) > st.W * 0.72 && Math.abs(h) > topH * 0.72) return;
-    box(x, y, w, h, fill, stroke, lw, r);
-  },
+  palette: TPL_PALETTE,
+  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => box(x, y, w, h, fill, stroke, lw, r),
   oval: (x, y, rx, ry, fill, stroke = null, w = 3) => oval(x, y, rx, ry, fill, stroke, w),
   spring: (val) => spring(val, { stiffness: 220, damping: 18 }),
   stickActor: (x, y, k, opts = {}) => drawActor(0, x, y, k, opts.mood || "happy"),
@@ -386,7 +383,10 @@ st.start((t) => {
   const s = SCENES[idx];
   const local = t - s.start;
   const { W, H, isPortrait: p, safe } = st;
-  const [topCol, botCol] = PALETTES[s.palette] || PALETTES.slate;
+  const [topCol, botCol] = TPL_PALETTE.length >= 2
+    ? [TPL_PALETTE[0], TPL_PALETTE[1]]
+    : (PALETTES[s.palette] || PALETTES.slate);
+  const headingCol = TPL_PALETTE.length >= 3 ? (TPL_PALETTE[2] || gold) : gold;
 
   st.useCamera({ t, zoom: 1 + 0.025 * smoothstep(0, 4, local) }, () => {
     const g = c.createLinearGradient(0, 0, 0, H);
@@ -415,7 +415,7 @@ st.start((t) => {
     st.drawText(s.heading.toUpperCase(), W / 2, safe.top + (p ? 160 : 100), {
       family: 'Arial, "Helvetica Neue", sans-serif', weight: 800,
       size: p ? 78 : 74, baseline: "middle", align: "center",
-      maxWidth: safe.w - 64, color: gold, role: "title",
+      maxWidth: safe.w - 64, color: headingCol, role: "title",
       strokeColor: "#0C1017", strokeWidth: 7,
     });
   }
@@ -570,6 +570,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
   emit("tts", "done", `Đã xong giọng đọc (${totalDuration}s).`);
   emit("scene", "in_progress", "Đang dựng mã nguồn hoạt họa HTML & kiểm tra bố cục...");
 
+  const stylePalette = resolveStyleGuide(style).palette || [];
   const htmlPath = path.join(outRoot, "index.html");
   const visualPath = path.join(outRoot, "visual.js");
   let usedCustomAiHtml = false;
@@ -578,7 +579,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
     try {
       emit("scene", "in_progress", `Gemini đang vẽ song song ${timedScenes.length} cảnh (phong cách: ${style})...`);
       let customVisualJs = await generateSceneVisualsJsWithGemini({ title, aspect, timedScenes, style });
-      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env }));
+      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env, stylePalette }));
 
       // Vision QA Loop: capture 3 frames and let Gemini Vision inspect & auto-fix if needed
       emit("scene", "in_progress", "Đang kiểm tra bố cục & tự nhìn ảnh QA bằng Gemini Vision...");
@@ -587,7 +588,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
       const improvedJs = await reviewFramesWithGeminiVision({ framePaths, timedScenes, currentVisualJs: customVisualJs }).catch(() => null);
       if (improvedJs) {
         customVisualJs = improvedJs;
-        fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env }));
+        fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env, stylePalette }));
       }
 
       const qa = await runReadcheck({ target: htmlPath, aspects: [aspect], samples: 4 });
@@ -596,11 +597,11 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
       fs.writeFileSync(visualPath, finalVisualJs);
       usedCustomAiHtml = true;
     } catch (err) {
-      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env }));
+      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env, stylePalette }));
       emit("scene", "done", `Dùng bố cục chuẩn (Gemini Visual fallback: ${err.message}).`);
     }
   } else {
-    fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env }));
+    fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env, stylePalette }));
   }
 
   const eventsPath = path.join(outRoot, "events.json");
@@ -650,6 +651,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
     bgm,
     voiceLang:pair?.A ?? voiceLang, speechRate, voiceEnabled, speakerVoices:pair,
     style,
+    stylePalette,
     env,
     folderId,
     duration: totalDuration,
@@ -780,8 +782,9 @@ export async function editStudioVideo({
     emit("scene", "done", "Đã cập nhật màu nền & chữ hiển thị.");
   }
 
+  const stylePalette = Array.isArray(meta.stylePalette) && meta.stylePalette.length ? meta.stylePalette : (resolveStyleGuide(meta.style || "auto").palette || []);
   const htmlPath = path.join(outRoot, "index.html");
-  fs.writeFileSync(htmlPath, buildSceneHtml({ id, title: meta.title, bgm, scenes, totalDuration, customVisualJs, style: meta.style || "auto", env: meta.env || "street" }));
+  fs.writeFileSync(htmlPath, buildSceneHtml({ id, title: meta.title, bgm, scenes, totalDuration, customVisualJs, style: meta.style || "auto", env: meta.env || "street", stylePalette }));
 
   emit("render", "in_progress", `Đang render lại MP4 (${meta.aspect || "9:16"}, 1080p)...`);
   const mp4Name = `${id}.mp4`;

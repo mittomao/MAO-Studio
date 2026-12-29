@@ -73,22 +73,34 @@ export function loadStyleTemplates() {
   return items;
 }
 
-function resolveStyleGuide(styleId) {
+export function resolveStyleGuide(styleId) {
   if (!styleId || styleId === "auto") {
-    return { desc: STYLE_GUIDES.auto, bgmHint: "" };
-  }
-  if (STYLE_GUIDES[styleId]) {
-    return { desc: STYLE_GUIDES[styleId], bgmHint: "" };
+    return { desc: STYLE_GUIDES.auto, bgmHint: "", palette: [] };
   }
   const tpl = loadStyleTemplates().find((t) => t.id === styleId);
+  const legacy = STYLE_GUIDES[styleId] || "";
   if (!tpl) {
-    return { desc: STYLE_GUIDES.auto, bgmHint: "" };
+    return { desc: legacy || STYLE_GUIDES.auto, bgmHint: "", palette: [] };
   }
-  const paletteStr = tpl.palette.length ? `Exact color palette: ${tpl.palette.join(", ")}.` : "";
+  let styleMdExcerpt = "";
+  const mdPath = path.join(REPO_ROOT, "styles", tpl.id, "STYLE.md");
+  if (fs.existsSync(mdPath)) {
+    try {
+      styleMdExcerpt = fs
+        .readFileSync(mdPath, "utf-8")
+        .replace(/^#[^\n]*\n+/, "")
+        .slice(0, 900)
+        .trim();
+    } catch {}
+  }
+  const paletteStr = tpl.palette.length
+    ? `Exact color palette (MUST USE): ${tpl.palette.join(", ")} (primary accents: ${tpl.palette[2] || tpl.palette[0]}, ${tpl.palette[3] || tpl.palette[1]}).`
+    : "";
   const bestForStr = tpl.bestFor.length ? `Best for: ${tpl.bestFor.join("; ")}.` : "";
   return {
-    desc: `Template "${tpl.title}" (${tpl.id} · ${tpl.stationTitle}): ${tpl.tagline} ${paletteStr} ${bestForStr} Adapt its visual language, color palette, framing, and mood into crisp Canvas 2D vector/motion graphics.`,
+    desc: `${legacy ? legacy + " " : ""}Template "${tpl.title}" (${tpl.id} · ${tpl.stationTitle}): ${tpl.tagline} ${paletteStr} ${bestForStr}${styleMdExcerpt ? `\nStyle Reference:\n${styleMdExcerpt}` : ""}`,
     bgmHint: tpl.bgm || "",
+    palette: tpl.palette || [],
   };
 }
 
@@ -180,11 +192,15 @@ Make sure there are 6 scenes, each 20-32 words, directly about the user's reques
   const raw = await callGemini({ parts: [{ text: sysPrompt }], responseMimeType: "application/json" });
   const parsed = JSON.parse(raw);
   if (!parsed?.scenes?.length) throw new Error("Gemini trả về kịch bản rỗng.");
+  if (bgmHint && !isBilingual) parsed.bgm = bgmHint;
   return parsed;
 }
 
 async function generateSingleSceneFn({ scene, idx, aspect, style }) {
-  const { desc: styleDesc } = resolveStyleGuide(style);
+  const { desc: styleDesc, palette } = resolveStyleGuide(style);
+  const paletteNote = palette.length
+    ? `- Exact template colors (also available in \`helper.palette\`): ${palette.join(", ")}.`
+    : "";
   const stageBounds =
     style === "bilingual-shadowing-reel"
       ? "CRITICAL: Two 3D characters stand on the LEFT (0..0.33*W) and RIGHT (0.67*W..W). Anything outside the center gap is clipped! Do NOT draw people, stickActor(), cards, grids, or background fills! Leave the canvas transparent and draw ONLY 1 crisp floating prop/icon/object centered at (W*0.5, H*0.38) within width <= W*0.28 and height <= H*0.52 (x in [W*0.36, W*0.64], y in [H*0.12, H*0.64])."
@@ -197,6 +213,7 @@ Scene specification:
 - Visual to draw: ${JSON.stringify(scene.visual)}
 - Mood: ${JSON.stringify(scene.mood)}
 - Style: ${styleDesc}
+${paletteNote}
 
 Available \`helper\` functions you can call (or use raw \`c\` CanvasRenderingContext2D):
 - \`helper.stickActor(x, y, scale, { mood, tilt, walk, gaze })\` — draws an expressive rectangular-headed stick character (mood: "happy"|"flat"|"angry"|"shock"|"sad"). Height ~350*scale.
