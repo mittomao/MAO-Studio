@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bilingual Shadowing Reel Demo</title>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+</head>
+<body>
+<script type="module">
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { spring } from "/core/runtime/motion.js";
+
+const LINES = [
+  { start: 0, end: 3.0, speaker: "A", en: "Look at the ants.", vi: "Nhìn đàn kiến kìa." },
+  { start: 3.0, end: 6.0, speaker: "B", en: "What are they doing?", vi: "Chúng đang làm gì vậy?" },
+  { start: 6.0, end: 9.0, speaker: "A", en: "Moving. It's going to rain.", vi: "Đang di chuyển. Trời sắp mưa." },
+  { start: 9.0, end: 12.0, speaker: "B", en: "Rain? Hurry!", vi: "Mưa à? Nhanh lên!" }
+];
+
+const st = new ExplainerStage({
+  id: "bilingual-shadowing-reel",
+  title: "Bilingual Shadowing Reel",
+  duration: 12,
+  fps: 30,
+  bg: "#0D1117",
+  bgm: "bento_warm",
+  chapters: LINES.map((l, i) => ({ start: l.start, end: l.end, title: `Line ${i + 1}` }))
+});
+
+const c = st.ctx;
+st.start((t) => {
+  const { W, H, isPortrait: p } = st;
+  const topH = Math.round(H * (p ? 0.38 : 0.44));
+  let idx = 0;
+  for (let i = 0; i < LINES.length; i++) if (t >= LINES[i].start) idx = i;
+  const cur = LINES[idx];
+
+  c.fillStyle = "#1E293B";
+  c.fillRect(0, 0, W, topH);
+  c.fillStyle = "#0D1117";
+  c.fillRect(0, topH, W, H - topH);
+
+  const bobA = cur.speaker === "A" ? Math.sin(t * 10) * 6 : 0;
+  const bobB = cur.speaker === "B" ? Math.sin(t * 10) * 6 : 0;
+
+  c.fillStyle = cur.speaker === "A" ? "#FACC15" : "#94A3B8";
+  c.beginPath(); c.arc(W * 0.34, topH * 0.56 + bobA, p ? 68 : 54, 0, Math.PI * 2); c.fill();
+  c.fillStyle = cur.speaker === "B" ? "#38BDF8" : "#94A3B8";
+  c.beginPath(); c.arc(W * 0.66, topH * 0.60 + bobB, p ? 56 : 46, 0, Math.PI * 2); c.fill();
+
+  st.drawText(cur.en, W / 2, topH - 42, {
+    family: "Arial, sans-serif", weight: 800, size: p ? 34 : 30,
+    align: "center", baseline: "middle", color: "#FACC15", strokeColor: "#090D16", strokeWidth: 5
+  });
+
+  const rowH = p ? 156 : 110;
+  LINES.forEach((line, i) => {
+    const y = topH + 80 + i * (rowH + 14);
+    const active = i === idx;
+    c.fillStyle = active ? "rgba(56, 189, 248, 0.16)" : "#161B22";
+    c.strokeStyle = active ? "#38BDF8" : "rgba(148, 163, 184, 0.2)";
+    c.lineWidth = active ? 3 : 1.5;
+    c.beginPath(); c.roundRect(40, y, W - 80, rowH, 16); c.fill(); c.stroke();
+    st.drawText(line.en, 72, y + rowH * 0.36, {
+      family: "Arial, sans-serif", weight: 700, size: p ? 34 : 26,
+      align: "left", baseline: "middle", color: active ? "#FFFFFF" : "#CBD5E1"
+    });
+    st.drawText(line.vi, 72, y + rowH * 0.72, {
+      family: "Arial, sans-serif", weight: 500, size: p ? 28 : 22,
+      align: "left", baseline: "middle", color: active ? "#7DD3FC" : "#94A3B8"
+    });
+  });
+});
+</script>
+</body>
+</html>

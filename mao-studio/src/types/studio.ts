@@ -1,4 +1,8 @@
+export type SpeakerVoices = { A: string; B: string };
 export interface SceneItem {
+  speaker?: "A" | "B";
+  voice?: string;
+  viText?: string;
   start: number;
   end: number;
   heading: string;
@@ -7,10 +11,22 @@ export interface SceneItem {
   palette?: string;
 }
 
+export interface MediaFolder {
+  id: string;
+  name: string;
+  color: string;
+}
+
 export interface VideoItem {
+  speakerVoices?: SpeakerVoices | null;
+  speechRate?: number;
+  voiceEnabled?: boolean;
+  voiceLang?: string;
   id: string;
   title: string;
   aspect: string;
+  style?: string;
+  folderId?: string | null;
   duration: number;
   createdAt?: string;
   updatedAt?: string;

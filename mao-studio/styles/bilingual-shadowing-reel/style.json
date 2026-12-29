@@ -1,0 +1,41 @@
+{
+  "id": "bilingual-shadowing-reel",
+  "station": "02-viral-shorts",
+  "stationTitleEn": "Viral Shorts & Countdowns",
+  "stationTitleZh": "爆款短视频与盘点打榜",
+  "order": 133,
+  "titleEn": "Bilingual Shadowing Reel",
+  "titleZh": "双语跟读学习短片",
+  "taglineEn": "Split-screen language learning dialogue: animated 2D characters on top with real-time highlighted English-Vietnamese transcript below.",
+  "taglineZh": "上下分屏语言学习短片：上方 2D 角色对话，下方实时高亮双语字幕列表。",
+  "palette": [
+    "#0D1117",
+    "#161B22",
+    "#38BDF8",
+    "#FACC15",
+    "#F8FAFC"
+  ],
+  "bgm": "bento_warm",
+  "bestForEn": [
+    "English-Vietnamese dialogue lessons",
+    "Shadowing & listening practice Shorts",
+    "Bilingual storytelling reels"
+  ],
+  "bestForZh": [
+    "双语对话跟读教学短视频",
+    "英语听力与影子跟读练习",
+    "双语故事短片"
+  ],
+  "demoTitleEn": "Shadowing Dialogue · It's Going to Rain",
+  "demoTitleZh": "双语跟读 · 快下雨了",
+  "duration": 18,
+  "supports": [
+    "16:9",
+    "9:16"
+  ],
+  "tech": [
+    "Split-Screen 38/62 Layout",
+    "Multi-Speaker Edge Neural TTS",
+    "Real-Time Transcript Highlight"
+  ]
+}

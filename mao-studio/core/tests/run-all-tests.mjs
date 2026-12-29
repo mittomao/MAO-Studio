@@ -48,7 +48,7 @@ async function testCoreMotion() {
 async function testStylesCatalogAndDeterminism() {
   console.log("\n[2/5] 132 Styles Catalog Schema & Static Determinism Audit");
   const styles = loadStyleTemplates();
-  assert.equal(styles.length, 132, `Expected 132 styles, found ${styles.length}`);
+  assert.equal(styles.length, 133, `Expected 133 styles, found ${styles.length}`);
 
   const seenIds = new Set();
   const stations = new Set();
@@ -112,7 +112,7 @@ async function testMcpServer() {
       method: "tools/call",
       params: { name: "open_explainer_studio", arguments: {} },
     });
-    assert.equal(toolCall.result.structuredContent.allStyles.length, 132);
+    assert.equal(toolCall.result.structuredContent.allStyles.length, 133);
     assert.equal(toolCall.result.structuredContent.stations.length, 8);
     pass("MCP Server initialize, ui:// resource, and open_explainer_studio passed");
   } finally {
@@ -133,7 +133,7 @@ async function testStudioHttpApi() {
     const tplRes = await fetch(`${baseUrl}/api/templates`);
     assert.equal(tplRes.status, 200);
     const tplJson = await tplRes.json();
-    assert.equal(tplJson.templates.length, 132);
+    assert.equal(tplJson.templates.length, 133);
 
     const videosRes = await fetch(`${baseUrl}/api/videos`);
     assert.equal(videosRes.status, 200);
@@ -152,7 +152,7 @@ async function testCliAndManifests() {
   assert.equal(pluginJson.author?.name, "MAO STUDIO");
 
   const listOut = execFileSync(process.execPath, [path.join(REPO_ROOT, "core/cli.mjs"), "list"], { encoding: "utf-8" });
-  assert.ok(listOut.includes("132 Deterministic Templates"), "CLI list should report 132 templates");
+  assert.ok(listOut.includes("133 Deterministic Templates"), "CLI list should report 133 templates");
   assert.ok(isDirectCliRun(import.meta.url), "Cross-platform isDirectCliRun guard must match active script");
 
   const buildHelp = execFileSync(process.execPath, [path.join(REPO_ROOT, "core/build-film.mjs"), "--help"], { encoding: "utf-8" });

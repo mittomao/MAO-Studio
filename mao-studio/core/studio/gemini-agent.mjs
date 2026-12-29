@@ -123,17 +123,43 @@ async function callGemini({ parts, responseMimeType = "text/plain", temperature 
   }
 }
 
-export async function generatePlanWithGemini({ prompt, aspect = "9:16", voiceLang = "vi-hoaimy", style = "auto" }) {
-  const isVi = voiceLang.startsWith("vi") || voiceLang === "none";
+export async function generatePlanWithGemini({ prompt, aspect = "9:16", voiceLang = "vi-hoaimy", style = "auto", speakerVoices = null }) {
+  const isBilingual = style === "bilingual-shadowing-reel";
+  const isVi = speakerVoices ? speakerVoices.A.startsWith("vi") : voiceLang.startsWith("vi") || voiceLang === "none";
   const langInstruction = isVi ? "Vietnamese (Tiếng Việt tự nhiên, súc tích, cuốn hút)" : "English (natural, punchy)";
   const { desc: styleDesc, bgmHint } = resolveStyleGuide(style);
 
-  const sysPrompt = `You are an expert short-form explainer video director.
+  const sysPrompt = isBilingual
+    ? `You are an expert bilingual English-Vietnamese language-learning video director.
+User request: ${JSON.stringify(prompt)}
+Target aspect ratio: ${aspect}
+Visual style: ${styleDesc}
+
+Create an 8-turn natural, beginner-friendly English dialogue with Vietnamese translations as strict JSON:
+{
+  "title": "Short engaging title in Vietnamese (max 60 chars)",
+  "bgm": "bento_warm",
+  "env": "one of: street, park, cafe, classroom, rain, night",
+  "scenes": [
+    {
+      "speaker": "A or B (alternate A and B)",
+      "heading": "Speaker A or Speaker B",
+      "text": "Short, natural spoken English sentence (3-10 words).",
+      "viText": "Natural Vietnamese translation of the English sentence.",
+      "visual": "Specific prop, object, sign, or symbol illustrating this exact sentence (e.g., glowing train station sign, steaming coffee cup, decorated pine tree, traffic light, clock, rain cloud) — NO people.",
+      "mood": "one of: happy, flat, angry, shock, sad",
+      "palette": "slate"
+    }
+  ]
+}
+Make sure there are 8 to 10 conversational turns directly about the user's topic, alternating between speaker A (Luna, female, left) and speaker B (Milo, male, right). Never include speaker labels in text or assign TTS voices.`
+    : `You are an expert short-form explainer video director.
 User request: ${JSON.stringify(prompt)}
 Target aspect ratio: ${aspect}
 Visual style: ${styleDesc}
 ${bgmHint ? `Preferred BGM track: ${bgmHint}` : ""}
 Narration language: ${langInstruction}
+${speakerVoices?"Write a dialogue with one speaker per scene. Alternate between A (Luna, female, left) and B (Milo, male, right). Add the speaker field as A or B for every scene. Keep names and speaker labels out of spoken text. Do not assign voice IDs.":""}
 
 Create a 6-scene video plan (total spoken duration ~28-35 seconds) as strict JSON:
 {
@@ -159,6 +185,10 @@ Make sure there are 6 scenes, each 20-32 words, directly about the user's reques
 
 async function generateSingleSceneFn({ scene, idx, aspect, style }) {
   const { desc: styleDesc } = resolveStyleGuide(style);
+  const stageBounds =
+    style === "bilingual-shadowing-reel"
+      ? "CRITICAL: Two 3D characters stand on the LEFT (0..0.33*W) and RIGHT (0.67*W..W). Anything outside the center gap is clipped! Do NOT draw people, stickActor(), cards, grids, or background fills! Leave the canvas transparent and draw ONLY 1 crisp floating prop/icon/object centered at (W*0.5, H*0.38) within width <= W*0.28 and height <= H*0.52 (x in [W*0.36, W*0.64], y in [H*0.12, H*0.64])."
+      : "Draw inside the center stage area: x in [W*0.12, W*0.88], y in [H*0.24, H*0.74].";
   const sysPrompt = `You are a Canvas 2D motion graphics artist.
 Write ONLY the JavaScript function \`function drawScene_${idx}(c, t, W, H, p, safe, helper)\` for Scene ${idx + 1} (${aspect}).
 
@@ -176,7 +206,7 @@ Available \`helper\` functions you can call (or use raw \`c\` CanvasRenderingCon
 - \`helper.spring(t)\` — smooth spring 0->1
 
 Layout rules (CRITICAL):
-- Draw inside the center stage area: x in [W*0.12, W*0.88], y in [H*0.24, H*0.74].
+- ${stageBounds}
 - Do NOT draw the top heading or bottom subtitle (the host engine draws them).
 - Draw rich, recognizable props/objects/backgrounds specific to "${scene.visual}" (e.g. vegetables, kitchen, fridge, phone, globe, desk, charts, speech bubbles, speed lines) with smooth \`Math.sin(t * 3)\` animation.
 - NEVER use \`Math.random()\` or \`Date.now()\`.
@@ -224,6 +254,7 @@ Check these ${framePaths.length} frames for visual quality:
 2. Are the props/objects recognizable and matching the scenes?
 If everything looks good, reply with exactly: OK
 If any scene looks broken, empty, or overlapping, reply with an improved complete \`drawSceneVisual\` JavaScript code (and all \`drawScene_i\` functions) fixing the layout/visuals, with NO markdown fences.
+CRITICAL: You MUST keep the exact function signature \`function drawSceneVisual(c, idx, t, W, H, p, safe, helper)\` (8 parameters, with \`idx\` as the 2nd parameter!).
 
 Scenes:
 ${JSON.stringify(timedScenes.map((s, i) => ({ idx: i, heading: s.heading, visual: s.visual })), null, 2)}
@@ -247,7 +278,7 @@ ${currentVisualJs.slice(0, 6000)}`,
   const reply = (await callGemini({ parts, responseMimeType: "text/plain", temperature: 0.4 })).trim();
   if (reply === "OK" || reply.startsWith("OK")) return null;
   const cleaned = reply.replace(/^```(?:javascript|js)?\s*/i, "").replace(/```\s*$/i, "").trim();
-  if (cleaned.includes("function drawSceneVisual")) {
+  if (/function\s+drawSceneVisual\s*\(\s*c\s*,\s*idx\s*,/.test(cleaned) && cleaned.includes("function drawScene_0")) {
     new Function("c", "idx", "t", "W", "H", "p", "safe", "helper", cleaned);
     return cleaned;
   }
@@ -291,4 +322,20 @@ Rules:
   }
   new Function("c", "idx", "t", "W", "H", "p", "safe", "helper", js);
   return js;
+}
+
+export async function improveStudioPrompt(prompt, aspect) {
+  const text = await callGemini({
+    temperature: 0.4,
+    responseMimeType: "application/json",
+    parts: [{
+      text: `Viết lại ý tưởng làm video theo tỷ lệ ${aspect} thành một yêu cầu sản xuất ngắn, rõ và cụ thể, cùng ngôn ngữ với bản gốc. Giữ nguyên chủ đề, nhân vật, thời lượng và các ràng buộc đã có. Không bịa dữ kiện. Trả về một đối tượng JSON gồm ba chuỗi {"opening":"Chủ đề và mở đầu","main":"Diễn biến và hình ảnh","ending":"Kết thúc"}. Mỗi phần là một câu hoàn chỉnh, tổng cộng tối đa 100 từ, không Markdown. Ý tưởng gốc: ${JSON.stringify(prompt)}`,
+    }],
+  });
+  const result = JSON.parse(text);
+  const sections = [result?.opening, result?.main, result?.ending];
+  if (!sections.every(part => typeof part === "string" && part.trim())) {
+    throw new Error("Gợi ý chưa đầy đủ.");
+  }
+  return sections.map(part => part.trim()).join("\n");
 }

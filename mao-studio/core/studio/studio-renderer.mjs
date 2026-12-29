@@ -1,3 +1,4 @@
+import {buildVoiceTrack,resolvePair,speakerFor} from "./voice-track.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
@@ -24,18 +25,255 @@ function findVenvPython() {
   return resolvePythonBin();
 }
 
-function readWavDuration(wavPath) {
-  const buf = fs.readFileSync(wavPath);
-  if (buf.length < 44) return 4.0;
-  const byteRate = buf.readUInt32LE(28);
-  const dataIdx = buf.indexOf("data");
-  const dataSize = dataIdx >= 0 && dataIdx + 8 <= buf.length ? buf.readUInt32LE(dataIdx + 4) : buf.length - 44;
-  if (!byteRate) return 4.0;
-  return Math.max(2.0, dataSize / byteRate);
+function resolveGlbModelUrls() {
+  const modelsDir = path.join(REPO_ROOT, "assets/models");
+  if (!fs.existsSync(modelsDir)) return ["/assets/models/char_a.glb", "/assets/models/char_b.glb"];
+  const files = fs.readdirSync(modelsDir).filter((f) => /\.(glb|gltf)$/i.test(f)).sort();
+  const pickA = files.includes("char_a.glb") ? "char_a.glb" : files.find(f => f.startsWith("Luna_")) || files[0];
+  const pickB = files.includes("char_b.glb") ? "char_b.glb" : files.find(f => f.startsWith("Milo_")) || files[1] || files[0];
+  return [
+    pickA ? `/assets/models/${encodeURIComponent(pickA)}` : "/assets/models/char_a.glb",
+    pickB ? `/assets/models/${encodeURIComponent(pickB)}` : "/assets/models/char_b.glb",
+  ];
 }
 
-function buildSceneHtml({ id, title, bgm, scenes, totalDuration, customVisualJs = null }) {
+function buildBilingualShadowingHtml({ id, title, bgm, scenesJson, totalDuration, customVisualJs = null, env = "street" }) {
+  const [glbUrlA, glbUrlB] = resolveGlbModelUrls();
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title.replace(/</g, "&lt;")}</title>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+</head>
+<body>
+<script type="module">
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { TAU, spring, smoothstep } from "/core/runtime/motion.js";
+import { THREE, createThreeStage, loadGlbCharacter, createStylizedActor3D, buildBilingualEnvironment3D } from "/core/runtime/three-helpers.js";
+
+const SCENES = ${scenesJson};
+const st = new ExplainerStage({
+  id: ${JSON.stringify(id)},
+  title: ${JSON.stringify(title)},
+  duration: ${totalDuration},
+  fps: 30,
+  bg: "#0D1117",
+  bgm: ${JSON.stringify(bgm)},
+  chapters: SCENES.map((s, i) => ({ start: s.start, end: s.end, title: s.heading || ("Line " + (i + 1)) })),
+  events: SCENES.map((s, i) => ({ t: Number((s.start + 0.1).toFixed(2)), sfx: i === 0 ? "pop" : "click", gain: 0.45 })),
+});
+
+const c = st.ctx;
+const ink = "#17171D";
+const sin = Math.sin;
+
+function box(x, y, w, h, fill, stroke = null, lw = 3, r = 0) {
+  const p = new Path2D();
+  if (r) p.roundRect(x, y, w, h, r); else p.rect(x, y, w, h);
+  if (fill) { c.fillStyle = fill; c.fill(p); }
+  if (stroke) { c.strokeStyle = stroke; c.lineWidth = lw; c.stroke(p); }
+}
+function oval(x, y, rx, ry, fill, stroke = null, w = 3) {
+  const p = new Path2D(); p.ellipse(x, y, rx, ry, 0, 0, TAU);
+  if (fill) { c.fillStyle = fill; c.fill(p); }
+  if (stroke) { c.strokeStyle = stroke; c.lineWidth = w; c.stroke(p); }
+}
+function line(d, color = ink, w = 3) {
+  const p = new Path2D(d); c.strokeStyle = color; c.lineWidth = w; c.stroke(p);
+}
+function fmtSec(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+
+const helper = {
+  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => {
+    if (Math.abs(w) > st.W * 0.72 && Math.abs(h) > topH * 0.72) return;
+    box(x, y, w, h, fill, stroke, lw, r);
+  },
+  oval: (x, y, rx, ry, fill, stroke = null, w = 3) => oval(x, y, rx, ry, fill, stroke, w),
+  spring: (val) => spring(val, { stiffness: 220, damping: 18 }),
+  stickActor: () => {},
+  badge: (x, y, text, bg = "#38BDF8", fg = "#090D16", k = 1) => {
+    const str = String(text || "");
+    if (!str) return;
+    c.save(); c.translate(x, y); c.scale(k, k);
+    const w = Math.max(44, str.length * 18 + 24);
+    box(-w / 2, -24, w, 48, bg === "transparent" ? null : bg, bg === "transparent" ? null : ink, 2.5, 12);
+    st.drawText(str, 0, 1, { family: "Arial, sans-serif", weight: 800, size: 24, baseline: "middle", align: "center", color: fg, role: "badge" });
+    c.restore();
+  },
+};
+
+${customVisualJs || "function drawSceneVisual() { return false; }"}
+
+// Setup Three.js WebGL2 3D Stage for the top split-screen area
+const { W, H, isPortrait: p } = st;
+const topH = Math.round(H * (p ? 0.37 : 0.44));
+const { renderer, scene, camera } = createThreeStage(st, { shadows: true, alpha: false, fov: 36 });
+
+renderer.setScissorTest(true);
+renderer.setViewport(0, H - topH, W, topH);
+renderer.setScissor(0, H - topH, W, topH);
+camera.aspect = W / topH;
+camera.updateProjectionMatrix();
+
+const updateEnv = buildBilingualEnvironment3D(scene, ${JSON.stringify(env)});
+
+async function loadOrFallback(glbUrl, fallbackOpts) {
+  try {
+    const res = await fetch(glbUrl, { method: "HEAD" });
+    if (res.ok) {
+      const ch = await loadGlbCharacter(glbUrl, fallbackOpts);
+      scene.add(ch.root);
+      return ch;
+    }
+  } catch {}
+  const ch = createStylizedActor3D(fallbackOpts);
+  scene.add(ch.root);
+  return ch;
+}
+
+const [actorA, actorB] = await Promise.all([
+  loadOrFallback(${JSON.stringify(glbUrlA)}, { position: [-0.84, 0, 0], rotationY: 0.28, targetHeight: 1.52, blinkOffset: 0.0, primaryColor: 0x38bdf8 }),
+  loadOrFallback(${JSON.stringify(glbUrlB)}, { position: [0.84, 0, 0.06], rotationY: -0.28, targetHeight: 1.38, scale: 0.88, blinkOffset: 1.4, primaryColor: 0xfacc15 }),
+]);
+
+st.start((t) => {
+  c.lineJoin = "round"; c.lineCap = "round";
+  let idx = 0;
+  for (let i = 0; i < SCENES.length; i++) if (t >= SCENES[i].start) idx = i;
+  const s = SCENES[idx];
+  const local = t - s.start;
+  const isA = (s.speaker || (idx % 2 === 0 ? "A" : "B")) === "A";
+
+  const talking = t < (s.speechEnd ?? s.end);
+  // Update 3D environment & characters
+  updateEnv(t);
+  actorA.update(t, { speaking: talking && isA, mood: isA ? (s.mood || "happy") : "flat", lookYaw: isA ? 0.14 : 0.35 });
+  actorB.update(t, { speaking: talking && !isA, mood: !isA ? (s.mood || "happy") : "flat", lookYaw: !isA ? -0.14 : -0.35 });
+  const targetCamX = (isA ? -0.14 : 0.14) * smoothstep(0, 0.45, local);
+  camera.position.set(targetCamX, 1.18, p ? 3.85 : 3.45);
+  camera.lookAt(targetCamX * 0.45, 0.80, 0);
+  renderer.render(scene, camera);
+
+  // Clear top 37% on 2D overlay so WebGL2 3D scene shows through
+  c.clearRect(0, 0, W, topH);
+
+  // Render Gemini props/objects strictly in the center gap between the two 3D characters
+  if (${Boolean(customVisualJs)}) {
+    const origFillRect = c.fillRect.bind(c);
+    const origSave = c.save.bind(c);
+    const origRestore = c.restore.bind(c);
+    let saveDepth = 0;
+    c.fillRect = (x, y, w, h) => {
+      if (Math.abs(w) > W * 0.36 && Math.abs(h) > topH * 0.36) return;
+      origFillRect(x, y, w, h);
+    };
+    c.save = () => { saveDepth++; origSave(); };
+    c.restore = () => { if (saveDepth > 0) { saveDepth--; origRestore(); } };
+    origSave();
+    c.beginPath();
+    c.rect(Math.round(W * 0.33), Math.round(topH * 0.06), Math.round(W * 0.34), Math.round(topH * 0.68));
+    c.clip();
+    try {
+      drawSceneVisual(c, idx, local, W, topH, p, { top: Math.round(topH * 0.08), bottom: Math.round(topH * 0.72), left: Math.round(W * 0.34), right: Math.round(W * 0.66), w: Math.round(W * 0.32), h: Math.round(topH * 0.64) }, helper);
+    } catch {}
+    while (saveDepth > 0) { saveDepth--; origRestore(); }
+    origRestore();
+    c.save = origSave;
+    c.restore = origRestore;
+    c.fillRect = origFillRect;
+  }
+
+  // Top stage English subtitle pill
+  if (s.text) {
+    const pillW = Math.min(W - 80, p ? 920 : 1200);
+    box(W / 2 - pillW / 2, topH - 96, pillW, 76, "rgba(9, 13, 22, 0.78)", "rgba(255,255,255,0.2)", 2, 16);
+    st.drawText(s.text, W / 2, topH - 58, {
+      family: 'Arial, "Helvetica Neue", sans-serif', weight: 800,
+      size: p ? 34 : 30, align: "center", baseline: "middle",
+      maxWidth: pillW - 40, color: "#FACC15", role: "caption",
+    });
+  }
+
+  // Bottom 63% dark-mode language learning UI
+  box(0, topH, W, H - topH, "#0D1117");
+  line("M0 " + topH + "H" + W, "rgba(56, 189, 248, 0.35)", 3);
+
+  const tabY = topH + 26;
+  const tabs = ["Phụ đề", "Shadowing", "Chính tả", "Điền từ"];
+  const tabW = Math.floor((W - 96 - 36) / 4);
+  tabs.forEach((label, ti) => {
+    const tx = 48 + ti * (tabW + 12);
+    const active = ti === 0;
+    box(tx, tabY, tabW, 58, active ? "#1E293B" : "#111827", active ? "#38BDF8" : "rgba(148,163,184,0.2)", active ? 2.5 : 1.5, 14);
+    st.drawText(label, tx + tabW / 2, tabY + 29, {
+      family: 'Arial, "Helvetica Neue", sans-serif', weight: active ? 800 : 600,
+      size: p ? 24 : 20, align: "center", baseline: "middle",
+      color: active ? "#38BDF8" : "#94A3B8",
+    });
+  });
+
+  // Scrollable bilingual transcript list with active row highlight
+  const listTop = tabY + 82;
+  const listH = H - listTop - 36;
+  const rowH = p ? 168 : 118;
+  const gap = 16;
+  const stepH = rowH + gap;
+  const maxVisible = Math.max(1, Math.floor(listH / stepH));
+  const targetOffset = Math.max(0, (idx - 1) * stepH);
+  const maxOffset = Math.max(0, SCENES.length * stepH - (p ? listH : maxVisible * stepH));
+  const scrollY = Math.min(maxOffset, targetOffset);
+
+  c.save();
+  c.beginPath();
+  c.rect(0, listTop, W, listH);
+  c.clip();
+
+  SCENES.forEach((lineItem, i) => {
+    const ry = listTop + i * stepH - scrollY;
+    if (ry + rowH < listTop || ry > H || (!p && ry + rowH > listTop + listH)) return;
+    const isActive = i === idx;
+    const rowBg = isActive ? "rgba(56, 189, 248, 0.14)" : "#161B22";
+    const rowBorder = isActive ? "#38BDF8" : "rgba(148, 163, 184, 0.18)";
+    box(44, ry, W - 88, rowH, rowBg, rowBorder, isActive ? 3.5 : 1.5, 18);
+
+    const spk = lineItem.speaker || (i % 2 === 0 ? "A" : "B");
+    st.drawText(fmtSec(lineItem.start) + " · " + spk, 72, ry + 30, {
+      family: "monospace", weight: 700, size: p ? 21 : 18,
+      align: "left", baseline: "middle", color: isActive ? "#38BDF8" : "#64748B",
+    });
+
+    st.drawText(lineItem.text || "", 72, ry + (p ? 74 : 58), {
+      family: 'Arial, "Helvetica Neue", sans-serif', weight: 800, size: p ? 34 : 26,
+      align: "left", baseline: "middle", maxWidth: W - 150,
+      color: isActive ? "#FFFFFF" : "#E2E8F0",
+    });
+
+    if (lineItem.viText) {
+      st.drawText(lineItem.viText, 72, ry + (p ? 126 : 92), {
+        family: 'Arial, "Helvetica Neue", sans-serif', weight: 500, size: p ? 27 : 21,
+        align: "left", baseline: "middle", maxWidth: W - 150,
+        color: isActive ? "#7DD3FC" : "#94A3B8",
+      });
+    }
+  });
+  c.restore();
+});
+</script>
+</body>
+</html>`;
+}
+
+function buildSceneHtml({ id, title, bgm, scenes, totalDuration, customVisualJs = null, style = "auto", env = "street" }) {
   const scenesJson = JSON.stringify(scenes);
+  const isBilingual = style === "bilingual-shadowing-reel" || scenes.some((s) => Boolean(s.viText));
+  if (isBilingual) {
+    return buildBilingualShadowingHtml({ id, title, bgm, scenesJson, totalDuration, customVisualJs, env });
+  }
   return `<!doctype html>
 <html lang="vi">
 <head>
@@ -123,7 +361,10 @@ const PALETTES = {
 };
 
 const helper = {
-  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => box(x, y, w, h, fill, stroke, lw, r),
+  box: (x, y, w, h, fill, stroke = null, lw = 3, r = 0) => {
+    if (Math.abs(w) > st.W * 0.72 && Math.abs(h) > topH * 0.72) return;
+    box(x, y, w, h, fill, stroke, lw, r);
+  },
   oval: (x, y, rx, ry, fill, stroke = null, w = 3) => oval(x, y, rx, ry, fill, stroke, w),
   spring: (val) => spring(val, { stiffness: 220, damping: 18 }),
   stickActor: (x, y, k, opts = {}) => drawActor(0, x, y, k, opts.mood || "happy"),
@@ -210,6 +451,8 @@ function normalizeVietnameseTtsText(raw) {
 const VOICE_PRESETS = {
   "vi-VN-HoaiMyNeural": { edge: "vi-VN-HoaiMyNeural", say: "Linh", pitch: 1.0 },
   "vi-VN-NamMinhNeural": { edge: "vi-VN-NamMinhNeural", say: "Linh", pitch: 0.86 },
+  "en-US-AndrewNeural": { edge: "en-US-AndrewNeural", say: "Daniel", pitch: 1.0 },
+  "en-US-AnaNeural": { edge: "en-US-AnaNeural", say: "Samantha", pitch: 1.12 },
   "en-US-AriaNeural": { edge: "en-US-AriaNeural", say: "Samantha", pitch: 1.0 },
   "en-US-GuyNeural": { edge: "en-US-GuyNeural", say: "Daniel", pitch: 1.0 },
   "fpt:banmai": { fpt: "banmai", edge: "vi-VN-HoaiMyNeural", say: "Linh", pitch: 1.0 },
@@ -229,33 +472,36 @@ const VOICE_PRESETS = {
 
 const BROADCAST_AF = "highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=5:release=50:makeup=2,loudnorm=I=-16:TP=-1.5:LRA=11";
 
-async function synthesizeSegment({ text, outWav, voiceId, speechRate = 1.02, ffmpeg, pathEnv }) {
-  const cleanText = normalizeVietnameseTtsText(text);
+async function synthesizeSegment({ text, outWav, voiceId, speechRate = 1.02, ffmpeg, pathEnv, preview = false, requiredSource = null, dialogue = false }) {
+  const preset = VOICE_PRESETS[voiceId] || VOICE_PRESETS["vi-VN-HoaiMyNeural"];
+  const isEnglish = String(preset.edge || "").startsWith("en-");
+  const cleanText = isEnglish ? String(text || "").replace(/\r?\n+/g, " ").trim() : normalizeVietnameseTtsText(text);
   if (!cleanText) return false;
 
   const rateClamped = Math.min(1.4, Math.max(0.75, Number(speechRate) || 1.02));
   const deltaPct = Math.round((rateClamped - 1.0) * 100);
   const edgeRate = `${deltaPct >= 0 ? "+" : ""}${deltaPct}%`;
 
-  const preset = VOICE_PRESETS[voiceId] || VOICE_PRESETS["vi-VN-HoaiMyNeural"];
-  const edgeBin = path.join(REPO_ROOT, ".venv/bin/edge-tts");
+  const pyBin = findVenvPython();
 
-  if (preset.edge && fs.existsSync(edgeBin)) {
+  if (preset.edge && (!requiredSource || requiredSource === preset.edge)) {
     const tmpMp3 = outWav.replace(/\.wav$/i, ".mp3");
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < (preview ? 1 : 2); attempt++) {
       try {
-        await execFileAsync(edgeBin, ["--voice", preset.edge, "--rate", edgeRate, "--text", cleanText, "--write-media", tmpMp3], {
+        await execFileAsync(pyBin, ["-m", "edge_tts", "--voice", preset.edge, `--rate=${edgeRate}`, "--text", cleanText, "--write-media", tmpMp3], {
           env: pathEnv,
-          timeout: 7000,
+          timeout: preview ? 6000 : 20000,
         });
         if (fs.existsSync(tmpMp3) && fs.statSync(tmpMp3).size > 2048) {
           await execFileAsync(ffmpeg, ["-y", "-i", tmpMp3, "-af", BROADCAST_AF, "-ar", "48000", "-ac", "2", outWav, "-loglevel", "error"], { env: pathEnv });
-          return true;
+          return preset.edge;
         }
       } catch {}
     }
   }
 
+  // Never replace a male dialogue role with a pitch-shifted female voice.
+  if ((requiredSource && requiredSource !== preset.say) || (dialogue && voiceId==="vi-VN-NamMinhNeural")) return false;
   const aiff = outWav.replace(/\.wav$/i, ".aiff");
   const sayRate = Math.round(185 * rateClamped);
   try {
@@ -263,10 +509,10 @@ async function synthesizeSegment({ text, outWav, voiceId, speechRate = 1.02, ffm
     if (fs.existsSync(aiff) && fs.statSync(aiff).size > 2048) {
       const filters = [BROADCAST_AF];
       if (preset.pitch && preset.pitch !== 1.0) {
-        filters.unshift(`asetrate=44100*${preset.pitch},aresample=48000,atempo=${(1 / preset.pitch).toFixed(3)}`);
+        filters.unshift(`aresample=44100,asetrate=44100*${preset.pitch},aresample=48000,atempo=${(1 / preset.pitch).toFixed(3)}`);
       }
       await execFileAsync(ffmpeg, ["-y", "-i", aiff, "-af", filters.join(","), "-ar", "48000", "-ac", "2", outWav, "-loglevel", "error"], { env: pathEnv });
-      return true;
+      return preset.say;
     }
   } catch {}
   return false;
@@ -299,7 +545,7 @@ async function captureSampleFrames({ htmlPath, aspect, times, outDir }) {
   return paths;
 }
 
-export async function createStudioVideo({ title = "MAO Studio Video", aspect = "9:16", bgm = "editorial_pulse", voiceLang = "vi-VN-HoaiMyNeural", speechRate = 1.02, voiceEnabled = true, style = "auto", scenes = [], onProgress = null, useGemini = false }) {
+export async function createStudioVideo({ title = "MAO Studio Video", aspect = "9:16", bgm = "editorial_pulse", voiceLang = "vi-VN-HoaiMyNeural", speechRate = 1.02, voiceEnabled = true, speakerVoices = null, style = "auto", env = "street", folderId = null, scenes = [], onProgress = null, useGemini = false }) {
   const emit = (step, status, detail = "") => {
     if (typeof onProgress === "function") onProgress({ step, status, detail });
   };
@@ -313,47 +559,13 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
   const pyBin = findVenvPython();
   const pathEnv = { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}` };
 
-  const silWav = path.join(outRoot, "sil.wav");
-  await execFileAsync(ffmpeg, ["-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.28", silWav, "-loglevel", "error"], { env: pathEnv });
-
-  let cursor = 0;
-  const timedScenes = [];
-  const concatLines = [];
-
+  const pair=resolvePair(style,scenes,speakerVoices);
   emit("tts", "in_progress", `Đang tạo giọng đọc (${scenes.length} cảnh)...`);
-  for (let i = 0; i < scenes.length; i++) {
-    const sc = scenes[i];
-    const text = String(sc.text || "").trim();
-    let dur = 4.0;
-    if (voiceEnabled && voiceLang !== "none" && text) {
-      const wav = path.join(outRoot, `seg_${i}.wav`);
-      if (await synthesizeSegment({ text, outWav: wav, voiceId: voiceLang, speechRate, ffmpeg, pathEnv })) {
-        dur = readWavDuration(wav);
-        concatLines.push(`file 'seg_${i}.wav'`, `file 'sil.wav'`);
-      }
-    }
-    const start = Number(cursor.toFixed(3));
-    const end = Number((cursor + dur + 0.28).toFixed(3));
-    timedScenes.push({
-      start,
-      end,
-      heading: sc.heading || `Cảnh ${i + 1}`,
-      text,
-      visual: sc.visual || "",
-      mood: sc.mood || "happy",
-      palette: sc.palette || "slate",
-    });
-    cursor = end;
-  }
-
-  const totalDuration = Number(Math.max(4, cursor + 0.4).toFixed(2));
-  let voiceWav = null;
-  if (concatLines.length) {
-    const concatTxt = path.join(outRoot, "concat.txt");
-    fs.writeFileSync(concatTxt, concatLines.join("\n") + "\n");
-    voiceWav = path.join(outRoot, "voice.wav");
-    await execFileAsync(ffmpeg, ["-y", "-f", "concat", "-safe", "0", "-i", concatTxt, "-c", "copy", voiceWav, "-loglevel", "error"], { env: pathEnv });
-  }
+  const {timedScenes,totalDuration,voiceWav}=await buildVoiceTrack({
+    scenes:scenes.map((sc,i)=>({...sc,heading:sc.heading||`Cảnh ${i+1}`,mood:sc.mood||"happy",palette:sc.palette||"slate"})),
+    outRoot,pair,voiceLang,speechRate,voiceEnabled,ffmpeg,pathEnv,synthesize:synthesizeSegment,
+    onTurn:pair?(i,role)=>emit("tts","in_progress",`${role==="A"?"Luna":"Milo"} · Cảnh ${i+1}/${scenes.length}`):null
+  });
 
   emit("tts", "done", `Đã xong giọng đọc (${totalDuration}s).`);
   emit("scene", "in_progress", "Đang dựng mã nguồn hoạt họa HTML & kiểm tra bố cục...");
@@ -366,7 +578,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
     try {
       emit("scene", "in_progress", `Gemini đang vẽ song song ${timedScenes.length} cảnh (phong cách: ${style})...`);
       let customVisualJs = await generateSceneVisualsJsWithGemini({ title, aspect, timedScenes, style });
-      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs }));
+      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env }));
 
       // Vision QA Loop: capture 3 frames and let Gemini Vision inspect & auto-fix if needed
       emit("scene", "in_progress", "Đang kiểm tra bố cục & tự nhìn ảnh QA bằng Gemini Vision...");
@@ -375,7 +587,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
       const improvedJs = await reviewFramesWithGeminiVision({ framePaths, timedScenes, currentVisualJs: customVisualJs }).catch(() => null);
       if (improvedJs) {
         customVisualJs = improvedJs;
-        fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs }));
+        fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, customVisualJs, style, env }));
       }
 
       const qa = await runReadcheck({ target: htmlPath, aspects: [aspect], samples: 4 });
@@ -384,11 +596,11 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
       fs.writeFileSync(visualPath, finalVisualJs);
       usedCustomAiHtml = true;
     } catch (err) {
-      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration }));
+      fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env }));
       emit("scene", "done", `Dùng bố cục chuẩn (Gemini Visual fallback: ${err.message}).`);
     }
   } else {
-    fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration }));
+    fs.writeFileSync(htmlPath, buildSceneHtml({ id: slug, title, bgm, scenes: timedScenes, totalDuration, style, env }));
   }
 
   const eventsPath = path.join(outRoot, "events.json");
@@ -409,7 +621,7 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
     "--events-json", eventsPath,
     "--out", mixWav,
   ];
-  if (voiceWav) mixArgs.push("--voice", voiceWav);
+  if (voiceWav) mixArgs.push("--voice", voiceWav, "--voice-offset", "0");
   await execFileAsync(pyBin, mixArgs, { env: pathEnv });
 
   emit("audio", "done", "Hoàn tất trộn âm thanh chuẩn -14 LUFS.");
@@ -436,13 +648,25 @@ export async function createStudioVideo({ title = "MAO Studio Video", aspect = "
     title,
     aspect,
     bgm,
-    voiceLang,
+    voiceLang:pair?.A ?? voiceLang, speechRate, voiceEnabled, speakerVoices:pair,
     style,
+    env,
+    folderId,
     duration: totalDuration,
     createdAt: new Date().toISOString(),
     mp4Url: `/out/studio/${slug}/${mp4Name}`,
     posterUrl: `/out/studio/${slug}/poster.webp`,
-    scenes: timedScenes.map(({ start, end, heading, text, mood, palette }) => ({ start, end, heading, text, mood, palette })),
+    scenes: timedScenes.map(({ start, end, speechEnd, heading, text, viText, speaker, voice, voiceSource, mood, palette }) => ({
+      start, speechEnd, voiceSource,
+      end,
+      heading,
+      text,
+      ...(viText ? { viText } : {}),
+      ...(speaker ? { speaker } : {}),
+      ...(voice ? { voice } : {}),
+      mood,
+      palette,
+    })),
   };
   fs.writeFileSync(path.join(outRoot, "meta.json"), JSON.stringify(meta, null, 2));
 
@@ -459,6 +683,8 @@ export async function editStudioVideo({
   quickHeading = null,
   quickText = null,
   quickPalette = null,
+  speakerVoicesOverride = undefined,
+  quickSpeaker = null,
   voiceLangOverride = null,
   speechRateOverride = null,
   voiceEnabledOverride = null,
@@ -483,6 +709,14 @@ export async function editStudioVideo({
   emit("script", "in_progress", "Đang áp dụng thay đổi nội dung & bố cục...");
   let textChanged = false;
   if (targetSceneIdx >= 0 && targetSceneIdx < scenes.length) {
+    if (quickSpeaker==="A" || quickSpeaker==="B") {
+      const sc=scenes[targetSceneIdx];
+      if(speakerFor(sc,targetSceneIdx)!==quickSpeaker){
+        sc.speaker=quickSpeaker;
+        if(/^Speaker [AB]$/i.test(sc.heading) && sc.heading===quickHeading)quickHeading="Speaker "+quickSpeaker;
+        textChanged=true;
+      }
+    }
     if (quickHeading !== null && quickHeading.trim()) scenes[targetSceneIdx].heading = quickHeading.trim();
     if (quickText !== null && quickText.trim() && quickText.trim() !== scenes[targetSceneIdx].text) {
       scenes[targetSceneIdx].text = quickText.trim();
@@ -501,43 +735,27 @@ export async function editStudioVideo({
   const speechRate = speechRateOverride || meta.speechRate || 1.02;
   const voiceEnabled = voiceEnabledOverride !== null ? voiceEnabledOverride : (meta.voiceEnabled !== false);
 
-  if (forceVoiceAll || textChanged || !fs.existsSync(mixWav)) {
-    emit("tts", "in_progress", voiceEnabled ? `Đang tạo giọng đọc (${voiceLang}, ${speechRate}x)...` : "Đang tạo track âm thanh không lời...");
-    const silWav = path.join(outRoot, "sil.wav");
-    if (!fs.existsSync(silWav)) {
-      await execFileAsync(ffmpeg, ["-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.28", silWav, "-loglevel", "error"], { env: pathEnv });
-    }
-    let cursor = 0;
-    const concatLines = [];
-    for (let i = 0; i < scenes.length; i++) {
-      const sc = scenes[i];
-      let dur = Math.max(2.0, (sc.end - sc.start) - 0.28);
-      if (voiceEnabled && voiceLang !== "none" && sc.text) {
-        const wav = path.join(outRoot, `seg_${i}.wav`);
-        if (await synthesizeSegment({ text: sc.text, outWav: wav, voiceId: voiceLang, speechRate, ffmpeg, pathEnv })) {
-          dur = readWavDuration(wav);
-          concatLines.push(`file 'seg_${i}.wav'`, `file 'sil.wav'`);
-        }
-      }
-      sc.start = Number(cursor.toFixed(3));
-      sc.end = Number((cursor + dur + 0.28).toFixed(3));
-      cursor = sc.end;
-    }
-    totalDuration = Number(Math.max(4, cursor + 0.4).toFixed(2));
-    let voiceWav = null;
-    if (concatLines.length) {
-      const concatTxt = path.join(outRoot, "concat.txt");
-      fs.writeFileSync(concatTxt, concatLines.join("\n") + "\n");
-      voiceWav = path.join(outRoot, "voice.wav");
-      await execFileAsync(ffmpeg, ["-y", "-f", "concat", "-safe", "0", "-i", concatTxt, "-c", "copy", voiceWav, "-loglevel", "error"], { env: pathEnv });
-    }
+  const pair = resolvePair(meta.style,scenes,speakerVoicesOverride===undefined?meta.speakerVoices:speakerVoicesOverride);
+  const needsCorrection = pair
+    ? scenes.some((s,i)=>s.voice!==pair[speakerFor(s,i)])
+    : Boolean(meta.speakerVoices);
+  if (forceVoiceAll || textChanged || needsCorrection || !fs.existsSync(mixWav)) {
+    emit("tts", "in_progress", voiceEnabled ? `Đang tạo giọng đọc (${pair ? "Luna và Milo" : voiceLang}, ${speechRate}x)...` : "Đang tạo track âm thanh không lời...");
+    const track = await buildVoiceTrack({
+      scenes,outRoot,pair,voiceLang,speechRate,voiceEnabled,ffmpeg,pathEnv,synthesize:synthesizeSegment,
+      forceSingle:forceVoiceAll || !!meta.speakerVoices,
+      onTurn:pair?(i,role)=>emit("tts","in_progress",`${role==="A"?"Luna":"Milo"} · Cảnh ${i+1}/${scenes.length}`):null
+    });
+    scenes=track.timedScenes;
+    totalDuration=track.totalDuration;
+    const {voiceWav}=track;
     emit("tts", "done", `Đã cập nhật giọng đọc (${totalDuration}s).`);
 
     emit("audio", "in_progress", "Đang trộn lại âm thanh -14 LUFS...");
     const eventsPath = path.join(outRoot, "events.json");
     fs.writeFileSync(eventsPath, JSON.stringify(scenes.map((s, i) => ({ t: Number((s.start + 0.2).toFixed(2)), sfx: i === 0 ? "pop" : "whoosh", gain: 0.65 }))));
     const mixArgs = [path.join(REPO_ROOT, "core/audio/mix_master.py"), "--duration", String(totalDuration), "--bgm", bgm, "--events-json", eventsPath, "--out", mixWav];
-    if (voiceWav) mixArgs.push("--voice", voiceWav);
+    if (voiceWav) mixArgs.push("--voice", voiceWav, "--voice-offset", "0");
     await execFileAsync(pyBin, mixArgs, { env: pathEnv });
     emit("audio", "done", "Đã trộn âm thanh mới.");
   } else {
@@ -563,7 +781,7 @@ export async function editStudioVideo({
   }
 
   const htmlPath = path.join(outRoot, "index.html");
-  fs.writeFileSync(htmlPath, buildSceneHtml({ id, title: meta.title, bgm, scenes, totalDuration, customVisualJs }));
+  fs.writeFileSync(htmlPath, buildSceneHtml({ id, title: meta.title, bgm, scenes, totalDuration, customVisualJs, style: meta.style || "auto", env: meta.env || "street" }));
 
   emit("render", "in_progress", `Đang render lại MP4 (${meta.aspect || "9:16"}, 1080p)...`);
   const mp4Name = `${id}.mp4`;
@@ -583,6 +801,7 @@ export async function editStudioVideo({
   const stamp = Date.now();
   const updatedMeta = {
     ...meta,
+    voiceLang:pair?.A ?? voiceLang, speechRate, voiceEnabled, speakerVoices:pair,
     duration: totalDuration,
     updatedAt: new Date().toISOString(),
     mp4Url: `/out/studio/${id}/${mp4Name}?v=${stamp}`,
@@ -645,4 +864,25 @@ export async function convertVideoAspect({ id, targetAspect, onProgress = null }
   fs.writeFileSync(metaPath, JSON.stringify(updatedMeta, null, 2));
   emit("render", "done", `Đã chuyển đổi sang ${targetAspect} thành công!`);
   return { ok: true, ...updatedMeta };
+}
+
+export async function previewVoice(voiceId, speechRate, dialogue = false) {
+  if (!Object.hasOwn(VOICE_PRESETS, voiceId)) throw new Error("Giọng không hợp lệ");
+  const { tmpdir } = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "mao-preview-"));
+  try {
+    const outWav = path.join(dir, "preview.wav");
+    const preset = VOICE_PRESETS[voiceId];
+    const text = preset.edge.startsWith("en-")
+      ? "Welcome! Let's discover something new together."
+      : "Xin chào! Hôm nay chúng ta cùng khám phá một điều thú vị nhé.";
+    const ok = await synthesizeSegment({
+      text, voiceId, speechRate, outWav, dialogue, preview: true, ffmpeg: findFfmpeg(),
+      pathEnv: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}` }
+    });
+    if (!ok) throw new Error("Không thể tạo mẫu giọng đọc");
+    return { audio:fs.readFileSync(outWav), source:fs.existsSync(path.join(dir,"preview.aiff"))?preset.say:preset.edge };
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
 }

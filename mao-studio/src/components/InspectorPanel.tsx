@@ -1,11 +1,30 @@
-import { useEffect, useState } from "react";
-import * as Tabs from "@radix-ui/react-tabs";
-import { Check, Circle, LayoutGrid, Loader2, Pencil, Play, Scissors, Sparkles, Target, XCircle } from "lucide-react";
-import { SceneItem, StepItem, TemplateItem, VideoItem } from "../types/studio";
-import { VoiceoverCard } from "./VoiceoverCard";
-import { TemplatePickerModal } from "./TemplatePickerModal";
+import { useEffect, useState, useRef, RefObject } from "react";
+
+import {
+  Check,
+  Undo2,
+  Redo2,
+  ChevronLeft,
+  Circle,
+  LayoutGrid,
+  Loader2,
+  Pencil,
+  RectangleHorizontal,
+  RectangleVertical,
+  ChevronRight,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import { SpeakerVoices, SceneItem, StepItem, TemplateItem, VideoItem } from "../types/studio";
+import { VoiceoverCard, englishPair, vietnamesePair } from "./VoiceoverCard";
+import { useStored } from "../hooks/useStored";
+import { TemplatePickerModal, templateName } from "./TemplatePickerModal";
 
 interface InspectorPanelProps {
+  dirty: RefObject<boolean>;
+  draftVersion: number;
+  aiReady: boolean;
+  retry: () => void;
   mode: "create" | "edit";
   onModeChange: (m: "create" | "edit") => void;
   activeVideo: VideoItem | null;
@@ -19,6 +38,7 @@ interface InspectorPanelProps {
     aspect: string;
     style: string;
     voiceLang: string;
+    speakerVoices: SpeakerVoices | null;
     speechRate: number;
     voiceEnabled: boolean;
   }) => void;
@@ -26,6 +46,9 @@ interface InspectorPanelProps {
     id: string;
     editPrompt: string;
     targetSceneIdx: number;
+    quickSpeaker: "A" | "B" | null;
+    voiceLang?: string;
+    speakerVoices: SpeakerVoices | null;
     quickHeading: string | null;
     quickText: string | null;
     quickPalette: string | null;
@@ -33,12 +56,18 @@ interface InspectorPanelProps {
   onRegenerateVoiceAll: (payload: {
     id: string;
     voiceLang: string;
+    speakerVoices: SpeakerVoices | null;
     speechRate: number;
     voiceEnabled: boolean;
   }) => void;
 }
 
 const CREATE_CHIPS = [
+  {
+    label: "Học Tiếng Anh (2 giọng)",
+    prompt: "Hội thoại tiếng Anh cho người mới bắt đầu về chủ đề trời sắp mưa và đàn kiến",
+    style: "bilingual-shadowing-reel",
+  },
   { label: "Rau củ quả", prompt: "Tạo video rau củ quả chia sẻ mẹo vặt cuộc sống" },
   { label: "Điện thoại TikTok", prompt: "Chiếc điện thoại phàn nàn vì chủ nhân nghiện TikTok" },
   { label: "Trái Đất dừng quay", prompt: "Nếu Trái Đất dừng quay trong 1 giây?" },
@@ -51,6 +80,10 @@ const EDIT_CHIPS = [
 ];
 
 export function InspectorPanel({
+  dirty,
+  draftVersion,
+  aiReady,
+  retry,
   mode,
   onModeChange,
   activeVideo,
@@ -63,44 +96,149 @@ export function InspectorPanel({
   onEditVideo,
   onRegenerateVoiceAll,
 }: InspectorPanelProps) {
-  const [prompt, setPrompt] = useState("");
-  const [aspect, setAspect] = useState("9:16");
-  const [style, setStyle] = useState("auto");
+  const [prompt, setPrompt] = useStored("prompt", "");
+  const [improving, setImproving] = useState(false);
+  const [suggestion, setSuggestion] = useState("");
+  const [notice, setNotice] = useState("");
+  const [previous, setPrevious] = useState("");
+  const options = useRef<HTMLDivElement>(null);
+  async function improve() {
+    setImproving(true);
+    setNotice("");
+    setSuggestion("");
+    try {
+      const res = await fetch("/api/improve-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, aspect }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (res.status === 404) {
+        setNotice("Máy chủ Studio chưa có API cải thiện mô tả. Hãy khởi động lại Studio bằng npm run dev.");
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (res.ok && typeof data?.prompt === "string" && data.prompt.trim()) {
+        setSuggestion(data.prompt);
+      } else {
+        setNotice(
+          typeof data?.error === "string"
+            ? data.error
+            : `Phản hồi không hợp lệ từ máy chủ Studio (HTTP ${res.status}). Hãy kiểm tra máy chủ và thử lại.`,
+        );
+      }
+    } catch (error) {
+      setNotice(
+        error instanceof Error && error.name === "TimeoutError"
+          ? "Yêu cầu cải thiện mô tả quá 45 giây. Vui lòng thử lại."
+          : "Không kết nối được với máy chủ Studio. Mô tả ban đầu vẫn được giữ lại.",
+      );
+    } finally {
+      setImproving(false);
+    }
+  }
+  const [aspect, setAspect] = useStored("aspect", "9:16");
+  const [style, setStyle] = useStored("style", "auto");
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [voiceLang, setVoiceLang] = useState("vi-VN-HoaiMyNeural");
-  const [speechRate, setSpeechRate] = useState(1.02);
-  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceLang, setVoiceLang] = useStored("voice", "vi-VN-HoaiMyNeural");
+  const [speechRate, setSpeechRate] = useStored("speed", 1.02);
+  const [voiceEnabled, setVoiceEnabled] = useStored("voiceEnabled", true);
 
-  useEffect(() => {
+  const [templateError, setTemplateError] = useState(false);
+  const loadTemplates = () => {
+    setTemplateError(false);
     fetch("/api/templates")
-      .then((r) => (r.ok ? r.json() : { templates: [] }))
+      .then((r) => {
+        if (!r.ok) throw new Error();
+        return r.json();
+      })
       .then((data) => {
         if (Array.isArray(data?.templates)) setTemplates(data.templates);
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => setTemplateError(true));
+  };
+  useEffect(loadTemplates, []);
 
   const selectedTemplate = templates.find((t) => t.id === style);
 
-  const [editPrompt, setEditPrompt] = useState("");
-  const [quickPalette, setQuickPalette] = useState("");
-  const [quickHeading, setQuickHeading] = useState("");
-  const [quickText, setQuickText] = useState("");
-
+  const create = mode === "create";
+  const bilingual = activeVideo?.style === "bilingual-shadowing-reel" || scenes.some((s) => s.viText);
+  const fixedPair = create ? style === "bilingual-shadowing-reel" : bilingual;
+  const [twoVoices, setTwoVoices] = useStored("twoVoices", false);
+  const [newEnglish, setNewEnglish] = useStored("englishPair", englishPair);
+  const [editingPair, setEditingPair] = useState<SpeakerVoices | null>(null);
   useEffect(() => {
-    if (selectedSceneIdx >= 0 && scenes[selectedSceneIdx]) {
-      setQuickHeading(scenes[selectedSceneIdx].heading || "");
-      setQuickText(scenes[selectedSceneIdx].text || "");
-      setQuickPalette(scenes[selectedSceneIdx].palette || "");
-    } else {
-      setQuickPalette("");
+    setEditingPair(activeVideo?.speakerVoices ?? (bilingual ? englishPair : null));
+  }, [activeVideo?.id, activeVideo?.speakerVoices, bilingual]);
+  const pair = create
+    ? fixedPair
+      ? newEnglish
+      : twoVoices
+        ? voiceLang.startsWith("en")
+          ? newEnglish
+          : vietnamesePair
+        : null
+    : editingPair;
+  function choosePair(value: SpeakerVoices | null) {
+    if (!create) {
+      setEditingPair(value);
+      return;
     }
-  }, [selectedSceneIdx, scenes]);
+    if (!fixedPair) setTwoVoices(!!value);
+    if (value?.A.startsWith("en")) setNewEnglish(value);
+    if (value && !fixedPair) setVoiceLang(value.A);
+  }
+  const [editSpeed, setEditSpeed] = useState(1.02);
+  const [editEnabled, setEditEnabled] = useState(true);
+  useEffect(() => {
+    setEditSpeed(activeVideo?.speechRate ?? 1.02);
+    setEditEnabled(activeVideo?.voiceEnabled ?? true);
+  }, [activeVideo?.id, activeVideo?.speechRate, activeVideo?.voiceEnabled]);
+  const scene = scenes[selectedSceneIdx];
+  const initial = {
+    editPrompt: "",
+    quickPalette: scene?.palette || "",
+    quickHeading: scene?.heading || "",
+    quickText: scene?.text || "",
+    quickSpeaker: scene?.speaker ?? (selectedSceneIdx % 2 === 0 ? ("A" as const) : ("B" as const)),
+  };
+  const [history, setHistory] = useState([initial]);
+  const [cursor, setCursor] = useState(0);
+  const draft = history[cursor];
+  const { editPrompt, quickPalette, quickHeading, quickText } = draft;
+  const changed = Object.keys(initial).some(
+    (key) => draft[key as keyof typeof draft] !== initial[key as keyof typeof initial],
+  );
+  useEffect(() => {
+    dirty.current = changed;
+  }, [changed, dirty]);
+  function change(patch: Partial<typeof draft>) {
+    const next = [...history.slice(0, cursor + 1), { ...draft, ...patch }].slice(-80);
+    setHistory(next);
+    setCursor(next.length - 1);
+  }
+  function reset() {
+    setHistory([initial]);
+    setCursor(0);
+    dirty.current = false;
+  }
+  useEffect(reset, [selectedSceneIdx, scenes, draftVersion, activeVideo?.id]);
+  useEffect(() => {
+    options.current?.scrollTo(0, 0);
+  }, [mode, selectedSceneIdx, activeVideo?.id]);
 
   const handleCreate = () => {
     if (!prompt.trim() || isRunning) return;
-    onCreateVideo({ prompt: prompt.trim(), aspect, style, voiceLang, speechRate, voiceEnabled });
+    onCreateVideo({
+      prompt: prompt.trim(),
+      aspect,
+      style,
+      voiceLang: pair?.A ?? voiceLang,
+      speakerVoices: pair,
+      speechRate,
+      voiceEnabled,
+    });
   };
 
   const handleEdit = () => {
@@ -109,138 +247,246 @@ export function InspectorPanel({
       id: activeVideo.id,
       editPrompt: editPrompt.trim(),
       targetSceneIdx: selectedSceneIdx,
+      quickSpeaker: pair && scene ? draft.quickSpeaker : null,
+      voiceLang: !pair && activeVideo.speakerVoices ? voiceLang : undefined,
+      speakerVoices: pair,
       quickHeading: selectedSceneIdx >= 0 ? quickHeading : null,
       quickText: selectedSceneIdx >= 0 ? quickText : null,
       quickPalette: quickPalette || null,
     });
   };
 
+  const blockedEdit = !!editPrompt.trim() && !aiReady;
+  const failed = steps.some((s) => s.status === "failed");
+  const progress = steps.find((s) => s.status === "in_progress");
   return (
-    <div className="flex min-h-0 flex-row">
-      {/* Slim Tool Strip */}
-      <div
-        aria-hidden="true"
-        className="hidden w-[34px] shrink-0 flex-col items-center gap-2 border-l border-sky-400/15 bg-[#080b14]/90 py-2.5 lg:flex"
-      >
-        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-cyan-400/45 bg-cyan-400/15 text-cyan-300">
-          <Sparkles className="h-3.5 w-3.5" />
-        </span>
-        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500">
-          <Scissors className="h-3.5 w-3.5" />
-        </span>
-        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500">
-          <Target className="h-3.5 w-3.5" />
-        </span>
+    <aside className="inspector" aria-label="Tạo và chỉnh sửa video">
+      <div className="switcher desktop">
+        <button aria-pressed={create} onClick={() => onModeChange("create")}>
+          <Sparkles />
+          Tạo mới
+        </button>
+        <button aria-pressed={!create} onClick={() => onModeChange("edit")}>
+          <Pencil />
+          Chỉnh sửa
+        </button>
       </div>
-
-      {/* Right Inspector */}
-      <aside
-        aria-label="AI Prompt & Chỉnh sửa"
-        className="flex w-full shrink-0 flex-col overflow-y-auto border-t border-sky-400/15 bg-[#0b0f1b]/90 lg:w-[330px] lg:border-l lg:border-t-0"
-      >
-        <Tabs.Root value={mode} onValueChange={(v) => onModeChange(v as "create" | "edit")} className="flex flex-col">
-          <Tabs.List className="grid grid-cols-2 gap-1.5 border-b border-sky-400/15 p-2">
-            <Tabs.Trigger
-              value="create"
-              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-sky-400/15 bg-[#080b14] text-[11.5px] font-semibold text-slate-400 data-[state=active]:border-cyan-400 data-[state=active]:bg-cyan-400/15 data-[state=active]:text-cyan-300"
-            >
-              <Sparkles className="h-3 w-3" />
-              <span>Tạo mới</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              value="edit"
-              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-sky-400/15 bg-[#080b14] text-[11.5px] font-semibold text-slate-400 data-[state=active]:border-cyan-400 data-[state=active]:bg-cyan-400/15 data-[state=active]:text-cyan-300"
-            >
-              <Pencil className="h-3 w-3" />
-              <span>Sửa video này</span>
-            </Tabs.Trigger>
-          </Tabs.List>
-
-          {/* Tab 1: Create New */}
-          <Tabs.Content value="create" className="flex flex-col gap-2.5 p-3">
-            <div className="rounded-lg border border-sky-400/20 bg-[#080b14] p-2.5 focus-within:border-cyan-400">
+      <div className="options stack" ref={options} inert={isRunning && mode === "edit"}>
+        {create ? (
+          <>
+            <div>
+              <label className="caption" htmlFor="prompt">
+                Mô tả video
+              </label>
               <textarea
+                id="prompt"
+                className="field w-full"
+                rows={4}
+                maxLength={12000}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && handleCreate()}
-                placeholder="Nhập yêu cầu tạo video cho AI... (VD: Tạo video rau củ quả chia sẻ mẹo vặt cuộc sống)"
-                className="min-h-[76px] w-full resize-y bg-transparent text-[12.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") handleCreate();
+                }}
+                placeholder="Bạn muốn kể câu chuyện gì? Mô tả chủ đề, nhân vật và bối cảnh…"
               />
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                <select
-                  value={aspect}
-                  onChange={(e) => setAspect(e.target.value)}
-                  aria-label="Tỷ lệ"
-                  className="h-7 rounded border border-sky-400/15 bg-[#12182b] px-1.5 text-[11.5px] text-slate-200"
-                >
-                  <option value="9:16">9:16 (TikTok/Shorts)</option>
-                  <option value="16:9">16:9 (YouTube)</option>
-                </select>
+              <div className="promptTools cluster">
+                {previous && (
+                  <button
+                    className="icon"
+                    title="Khôi phục mô tả trước"
+                    onClick={() => {
+                      setPrompt(previous);
+                      setPrevious("");
+                    }}
+                  >
+                    <Undo2 />
+                  </button>
+                )}
                 <button
-                  type="button"
-                  onClick={() => setPickerOpen(true)}
-                  aria-label="Chọn phong cách từ 132 mẫu"
-                  className="flex h-7 items-center justify-between gap-1.5 rounded border border-sky-400/20 bg-[#12182b] px-2 text-[11.5px] text-slate-200 transition hover:border-cyan-400 hover:text-cyan-200"
+                  className="assist ml-auto"
+                  disabled={improving || !prompt.trim()}
+                  onClick={improve}
+                  title="Gửi mô tả đến Gemini để đề xuất phiên bản mới"
                 >
-                  <span className="truncate">
-                    {selectedTemplate ? selectedTemplate.title : "Style: Tự động"}
+                  <Sparkles />
+                  {improving ? "Đang viết…" : "Cải thiện mô tả"}
+                </button>
+              </div>
+              {notice && (
+                <p role="alert" className="danger">
+                  {notice}
+                </p>
+              )}
+              {suggestion && (
+                <div className="suggestion stack">
+                  <strong>Gợi ý từ Gemini</strong>
+                  <p>{suggestion}</p>
+                  <div className="cluster">
+                    <button className="secondary" onClick={() => setSuggestion("")}>
+                      Bỏ qua
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        setPrevious(prompt);
+                        setPrompt(suggestion);
+                        setSuggestion("");
+                      }}
+                    >
+                      Dùng gợi ý
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="chips">
+                {CREATE_CHIPS.map((c) => (
+                  <button
+                    key={c.label}
+                    title={c.prompt}
+                    onClick={() => {
+                      setPrevious(prompt);
+                      setPrompt(c.prompt);
+                      setSuggestion("");
+                      if (c.style) setStyle(c.style);
+                      else if (style === "bilingual-shadowing-reel") setStyle("auto");
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h3 className="caption">Tỷ lệ khung hình</h3>
+              <div className="switcher">
+                <button aria-pressed={aspect === "9:16"} onClick={() => setAspect("9:16")}>
+                  <RectangleVertical />
+                  <span>
+                    Dọc 9:16<small>TikTok · Reels</small>
                   </span>
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-cyan-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
-                    <LayoutGrid className="h-2.5 w-2.5" />
-                    {templates.length || 132}
+                </button>
+                <button aria-pressed={aspect === "16:9"} onClick={() => setAspect("16:9")}>
+                  <RectangleHorizontal />
+                  <span>
+                    Ngang 16:9<small>YouTube</small>
                   </span>
                 </button>
               </div>
+            </div>
+            <div>
+              <h3 className="caption">
+                Phong cách <span className="muted">{templates.length} mẫu</span>
+              </h3>
+              <button className="secondary w-full" onClick={() => setPickerOpen(true)} aria-haspopup="dialog">
+                {selectedTemplate ? (
+                  <img
+                    src={"/assets/templates/" + selectedTemplate.id + ".jpg"}
+                    className="chosenPreview"
+                    alt=""
+                  />
+                ) : (
+                  <LayoutGrid />
+                )}
+                <span className="truncate">
+                  {selectedTemplate ? templateName(selectedTemplate) : "AI tự chọn"}
+                </span>
+                <span className="flex ml-auto">
+                  {selectedTemplate?.palette.slice(0, 5).map((color, i) => (
+                    <span key={i} style={{ backgroundColor: color, width: 10, height: 16 }} />
+                  ))}
+                </span>
+                <ChevronRight />
+              </button>
+              {templateError && (
+                <button className="danger" onClick={loadTemplates}>
+                  Lỗi tải mẫu · Thử lại
+                </button>
+              )}
               <TemplatePickerModal
+                prompt={prompt}
+                aspect={aspect}
                 open={pickerOpen}
                 onClose={() => setPickerOpen(false)}
                 templates={templates}
                 selectedStyle={style}
                 onSelect={setStyle}
               />
+            </div>
+          </>
+        ) : activeVideo ? (
+          <>
+            <div className="cluster">
+              <strong className="truncate">{activeVideo.title}</strong>
               <button
-                type="button"
-                disabled={isRunning}
-                onClick={handleCreate}
-                className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-gradient-to-r from-cyan-400 to-purple-500 text-[12.5px] font-bold text-[#040711] shadow-[0_0_16px_rgba(168,85,247,0.35)] transition hover:brightness-110 disabled:cursor-wait disabled:opacity-55"
+                className="icon ml-auto"
+                disabled={!cursor}
+                title="Hoàn tác"
+                onClick={() => setCursor(cursor - 1)}
               >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Tạo Video AI</span>
+                <Undo2 />
+              </button>
+              <button
+                className="icon"
+                disabled={cursor === history.length - 1}
+                title="Làm lại"
+                onClick={() => setCursor(cursor + 1)}
+              >
+                <Redo2 />
               </button>
             </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {CREATE_CHIPS.map((c) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  onClick={() => setPrompt(c.prompt)}
-                  className="rounded-full border border-sky-400/15 bg-[#12182b] px-2.5 py-1 text-[11px] text-slate-400 hover:border-cyan-400 hover:text-cyan-300"
-                >
-                  {c.label}
-                </button>
-              ))}
+            <div className="cluster">
+              <span className="scope">
+                {scene ? "Cảnh " + (selectedSceneIdx + 1) + " / " + scenes.length : "Toàn bộ video"}
+              </span>
+              <button
+                className="icon ml-auto"
+                title="Sửa cảnh trước"
+                disabled={selectedSceneIdx <= 0}
+                onClick={() => onSelectSceneIdx(selectedSceneIdx - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              <button
+                className="icon"
+                title="Sửa cảnh tiếp theo"
+                disabled={selectedSceneIdx >= scenes.length - 1}
+                onClick={() => onSelectSceneIdx(selectedSceneIdx + 1)}
+              >
+                <ChevronRight />
+              </button>
             </div>
-          </Tabs.Content>
-
-          {/* Tab 2: Edit Selected Video */}
-          <Tabs.Content value="edit" className="flex flex-col gap-2.5 p-3">
-            <div className="truncate text-[11.5px] font-semibold text-cyan-300">
-              {activeVideo ? `Đang sửa: ${activeVideo.title}` : "Chưa chọn video nào"}
-            </div>
-            <div className="rounded-lg border border-sky-400/20 bg-[#080b14] p-2.5 focus-within:border-cyan-400">
+            <div>
+              {pair && scene && (
+                <div className="mb-3">
+                  <label className="caption">Nhân vật đang nói</label>
+                  <div className="switcher">
+                    {(["A", "B"] as const).map((role) => (
+                      <button
+                        key={role}
+                        aria-pressed={draft.quickSpeaker === role}
+                        onClick={() => change({ quickSpeaker: role })}
+                      >
+                        {role === "A" ? "Luna · Nữ" : "Milo · Nam"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <textarea
+                rows={4}
+                aria-label="Yêu cầu chỉnh sửa"
                 value={editPrompt}
-                onChange={(e) => setEditPrompt(e.target.value)}
+                onChange={(e) => change({ editPrompt: e.target.value })}
                 placeholder="Nhập lệnh sửa nhân vật, bối cảnh, màu sắc... (VD: Đổi nhân vật cảnh 2 thành đầu bếp, nền hoàng hôn ấm áp)"
-                className="min-h-[64px] w-full resize-y bg-transparent text-[12.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                className="field w-full min-w-0"
               />
               <div className="mt-2 grid grid-cols-2 gap-1.5">
                 <select
                   value={String(selectedSceneIdx)}
                   onChange={(e) => onSelectSceneIdx(Number(e.target.value))}
                   aria-label="Phạm vi sửa"
-                  className="h-7 rounded border border-sky-400/15 bg-[#12182b] px-1.5 text-[11.5px] text-slate-200"
+                  className="field w-full min-w-0"
                 >
                   <option value="-1">Phạm vi: Toàn video</option>
                   {scenes.map((sc, i) => (
@@ -251,9 +497,9 @@ export function InspectorPanel({
                 </select>
                 <select
                   value={quickPalette}
-                  onChange={(e) => setQuickPalette(e.target.value)}
+                  onChange={(e) => change({ quickPalette: e.target.value })}
                   aria-label="Màu nền"
-                  className="h-7 rounded border border-sky-400/15 bg-[#12182b] px-1.5 text-[11.5px] text-slate-200"
+                  className="field w-full min-w-0"
                 >
                   <option value="">Màu nền: Giữ nguyên</option>
                   <option value="slate">Xanh xám (Slate)</option>
@@ -266,104 +512,166 @@ export function InspectorPanel({
               {selectedSceneIdx >= 0 && (
                 <div className="mt-2 space-y-1.5">
                   <div>
-                    <label className="mb-0.5 block text-[10.5px] text-slate-400">Tiêu đề cảnh</label>
+                    <label className="mb-0.5 block text-[12px] text-slate-400">Tiêu đề cảnh</label>
                     <input
+                      aria-label="Tiêu đề cảnh"
                       value={quickHeading}
-                      onChange={(e) => setQuickHeading(e.target.value)}
-                      className="h-7 w-full rounded border border-sky-400/15 bg-[#12182b] px-2 text-[11.5px] text-slate-100"
+                      onChange={(e) => change({ quickHeading: e.target.value })}
+                      className="field w-full min-w-0"
                     />
                   </div>
                   <div>
-                    <label className="mb-0.5 block text-[10.5px] text-slate-400">
+                    <label className="mb-0.5 block text-[12px] text-slate-400">
                       Lời thoại & Phụ đề (đổi sẽ tạo lại giọng)
                     </label>
-                    <input
+                    <textarea
+                      rows={4}
+                      aria-label="Lời thoại"
                       value={quickText}
-                      onChange={(e) => setQuickText(e.target.value)}
-                      className="h-7 w-full rounded border border-sky-400/15 bg-[#12182b] px-2 text-[11.5px] text-slate-100"
+                      onChange={(e) => change({ quickText: e.target.value })}
+                      className="field w-full min-w-0"
                     />
                   </div>
                 </div>
               )}
-
-              <button
-                type="button"
-                disabled={isRunning || !activeVideo}
-                onClick={handleEdit}
-                className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-gradient-to-r from-cyan-400 to-purple-500 text-[12.5px] font-bold text-[#040711] shadow-[0_0_16px_rgba(168,85,247,0.35)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>Lưu & Render lại MP4</span>
-              </button>
             </div>
-
-            <div className="flex flex-wrap gap-1.5">
+            <div className="chips">
               {EDIT_CHIPS.map((c) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  onClick={() => setEditPrompt(c.prompt)}
-                  className="rounded-full border border-sky-400/15 bg-[#12182b] px-2.5 py-1 text-[11px] text-slate-400 hover:border-cyan-400 hover:text-cyan-300"
-                >
+                <button key={c.label} onClick={() => change({ editPrompt: c.prompt })}>
                   {c.label}
                 </button>
               ))}
             </div>
-          </Tabs.Content>
-        </Tabs.Root>
-
-        {/* Dedicated Voiceover Card */}
-        <div className="px-3 pb-2.5">
+          </>
+        ) : (
+          <p className="muted">Chọn video từ thư viện để chỉnh sửa.</p>
+        )}
+        <div>
           <VoiceoverCard
+            pair={pair}
+            fixedPair={fixedPair}
+            onPair={choosePair}
+            editing={!create}
+            activeDialogue={!!(bilingual || activeVideo?.speakerVoices)}
+            onSwitchToEdit={() => onModeChange("edit")}
             voiceId={voiceLang}
             onVoiceChange={setVoiceLang}
-            speechRate={speechRate}
-            onRateChange={setSpeechRate}
-            voiceEnabled={voiceEnabled}
-            onToggleEnabled={setVoiceEnabled}
+            speechRate={create ? speechRate : editSpeed}
+            onRateChange={create ? setSpeechRate : setEditSpeed}
+            voiceEnabled={create ? voiceEnabled : editEnabled}
+            onToggleEnabled={create ? setVoiceEnabled : setEditEnabled}
             canGenerateAll={Boolean(activeVideo)}
             isRunning={isRunning}
             onGenerateAll={() =>
               activeVideo &&
               onRegenerateVoiceAll({
                 id: activeVideo.id,
-                voiceLang,
-                speechRate,
-                voiceEnabled,
+                voiceLang: pair?.A ?? voiceLang,
+                speakerVoices: pair,
+                speechRate: create ? speechRate : editSpeed,
+                voiceEnabled: create ? voiceEnabled : editEnabled,
               })
             }
           />
         </div>
-
-        {/* Live 5-Step Agent Progress */}
-        <div className="flex flex-col gap-1.5 px-3 pb-3">
-          {steps.map((s) => (
-            <div
-              key={s.id}
-              className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 ${
-                s.status === "in_progress"
-                  ? "border-cyan-400 bg-cyan-400/10"
-                  : s.status === "done"
-                    ? "border-emerald-500/40 bg-[#080b14]"
-                    : s.status === "failed"
-                      ? "border-red-500/55 bg-[#080b14]"
-                      : "border-sky-400/15 bg-[#080b14]"
-              }`}
-            >
-              <span className="mt-0.5 shrink-0">
-                {s.status === "done" && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                {s.status === "in_progress" && <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />}
-                {s.status === "failed" && <XCircle className="h-3.5 w-3.5 text-red-400" />}
-                {s.status === "pending" && <Circle className="h-3.5 w-3.5 text-slate-500" />}
-              </span>
-              <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-slate-100">{s.title}</div>
-                <div className="text-[10.5px] text-slate-400">{s.detail}</div>
-              </div>
+      </div>
+      <div className="footer">
+        {(isRunning || steps.some((s) => s.status !== "pending")) && (
+          <details className="progress" open={failed}>
+            <summary aria-live="polite">
+              {failed
+                ? "Không hoàn tất · Xem lỗi"
+                : isRunning
+                  ? progress?.title || "Đang xử lý…"
+                  : "Đã hoàn tất"}
+            </summary>
+            <div className="space-y-1 py-2">
+              {steps.map((s) => (
+                <div
+                  key={s.id}
+                  className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 ${
+                    s.status === "in_progress"
+                      ? "border-cyan-400 bg-cyan-400/10"
+                      : s.status === "done"
+                        ? "border-emerald-500/40 bg-[#080b14]"
+                        : s.status === "failed"
+                          ? "border-red-500/55 bg-[#080b14]"
+                          : "border-sky-400/15 bg-[#080b14]"
+                  }`}
+                >
+                  <span className="mt-0.5 shrink-0">
+                    {s.status === "done" && <Check className="h-3.5 w-3.5 text-emerald-400" />}
+                    {s.status === "in_progress" && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                    )}
+                    {s.status === "failed" && <XCircle className="h-3.5 w-3.5 text-red-400" />}
+                    {s.status === "pending" && <Circle className="h-3.5 w-3.5 text-slate-500" />}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-semibold text-slate-100">{s.title}</div>
+                    <div className="text-[12px] text-slate-400">{s.detail}</div>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      </aside>
-    </div>
+          </details>
+        )}
+        {failed && (
+          <p role="alert" className="hint">
+            {/mất kết nối|fetch/i.test(steps.find((s) => s.status === "failed")?.detail || "")
+              ? "Kiểm tra thư viện trước khi thử lại để tránh tạo bản trùng."
+              : "Kiểm tra kết nối và cấu hình dịch vụ, sau đó thử lại."}
+          </p>
+        )}
+        {failed && (
+          <button className="secondary w-full mb-2" disabled={isRunning} onClick={retry}>
+            Thử lại yêu cầu trước
+          </button>
+        )}
+        {!isRunning && !failed && (
+          <div className="hint">
+            {create ? (
+              !prompt.trim() ? (
+                "Nhập mô tả hoặc chọn gợi ý để bắt đầu."
+              ) : !aiReady ? (
+                "Chưa có AI · Có thể tạo bản mẫu."
+              ) : (
+                "Bản nháp lưu trên thiết bị này."
+              )
+            ) : blockedEdit ? (
+              "Cần kết nối Gemini để sửa bằng mô tả."
+            ) : !scenes.length ? (
+              "Video chưa có dữ liệu cảnh."
+            ) : scene && (!quickHeading.trim() || !quickText.trim()) ? (
+              "Nhập đủ tiêu đề và lời thoại."
+            ) : changed ? (
+              <>
+                <span>Chưa lưu · Sẽ dựng lại MP4</span>
+                <button onClick={reset}>Hủy thay đổi</button>
+              </>
+            ) : (
+              "Chỉnh nội dung hoặc màu nền để lưu."
+            )}
+          </div>
+        )}
+        <button
+          className="primary w-full"
+          disabled={
+            isRunning ||
+            (create
+              ? !prompt.trim()
+              : !activeVideo ||
+                !changed ||
+                blockedEdit ||
+                !scenes.length ||
+                (scene && (!quickHeading.trim() || !quickText.trim())))
+          }
+          onClick={create ? handleCreate : handleEdit}
+        >
+          {isRunning ? <Loader2 className="animate-spin" /> : create ? <Sparkles /> : <Pencil />}
+          {isRunning ? "Đang xử lý…" : create ? "Tạo video AI" : "Lưu và dựng lại MP4"}
+        </button>
+      </div>
+    </aside>
   );
 }

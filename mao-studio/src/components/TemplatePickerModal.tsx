@@ -1,194 +1,238 @@
-import { useMemo, useState } from "react";
-import { Check, Search, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Heart, Play, X, Check, ArrowLeft, Sparkles } from "lucide-react";
 import { TemplateItem } from "../types/studio";
+import { useStored } from "../hooks/useStored";
 
-interface TemplatePickerModalProps {
+const groups = [
+  "Sản phẩm và ứng dụng",
+  "Video ngắn",
+  "AI và công nghệ",
+  "Phim tài liệu",
+  "Tài chính và bản đồ",
+  "Khoa học và 3D",
+  "Học tập và sách",
+  "Sáng tạo và thương hiệu",
+];
+const labels = [
+  "Ra mắt laptop titan|Giao diện kính không gian|Ứng dụng di động|Thanh lệnh tìm kiếm|Thành phố lập trình|Lưới thuyết trình|Ngày ra mắt|Trước và sau|So sánh gói dịch vụ|Cột mốc doanh thu",
+  "Chữ theo nhịp|Phân tích trò chuyện|Tổng kết năm|Châm biếm hài hước|Đố vui 5 giây|Hóa đơn chi tiết|Thử thách 30 ngày|Trích dẫn sách|Mở đầu 3 giây|Người que tối giản|Đồ họa phẳng",
+  "Mạng tác nhân AI|So sánh mã nguồn|Cửa sổ dòng lệnh|Ma trận toán học 3D|Hạ tầng đám mây|Mô phỏng thuật toán|Vật lý 3D|Áp phích dữ liệu|Cuộc đua biểu đồ|Truyện ngụ ngôn|Tự động hóa nội dung|Thủ công và AI|Nội dung đa kênh|Xếp hạng hiệu quả|Chi phí phần mềm|AI đám mây và cục bộ|Công cụ sáng tạo|Cấu tạo vi mạch",
+  "Đế chế công nghệ|Bản đồ địa hình|Bảng chứng cứ|Dòng thời gian vụ trộm|Thăng trầm nhà sáng tạo|Hộp đen máy bay|Hiện trường 3D|Sự sụp đổ của Ponzi|Mực đen và đỏ|Cấu tạo máy bay|Kế hoạch bằng giấy cắt|Hồ sơ bí ẩn|Chiến dịch lịch sử|Bí ẩn đêm tối",
+  "Cáp biển và vệ tinh|Địa chính trị 3D|Lãi kép|Kinh tế vĩ mô|Sơ đồ dòng tiền|Sức mua và lạm phát|Bản đồ địa hình tối|Mở rộng thị trường|Bản đồ chiến thuật|Câu chuyện tài sản|Mạng lưới tàu điện|Radar hải quân|Biên chế quân đội|Sơ đồ pháo đài|Đoàn tàu hộ tống|Bản đồ chính trị|Dòng thời gian đế chế|Đường biên giới|Đố vui địa lý|Biên niên sử quốc gia|Nhân vật lịch sử|Văn minh cổ đại|Sơ đồ nghị viện|Hải trình hạm đội|Lịch sử tài chính|Kinh tế màu pastel|So sánh tượng đài|Bản đồ giấy da|Diễn biến mặt trận|Thay đổi biên giới|Lịch sử truyện tranh",
+  "Hố đen tương đối tính|Cấu tạo máy tính|Vũ trụ đồ họa phẳng|Giải phẫu tế bào|So sánh quy mô đô thị|Đường dẫn thần kinh|Minh họa vector|Phân tích đua xe|Kiến trúc di sản|Mô cơ thể 3D|Đền cổ 3D|Khám phá hành tinh|Thế giới vi mô|Quỹ đạo và va chạm|Mô phỏng tiến hóa|Xây dựng 3D|Cơ điện 3D|Quy mô vũ trụ|Dược lý trên bảng|Mặt cắt kỹ thuật|Sơ đồ lực|Hạ tầng đô thị|Phác thảo kết cấu|Quy trình công nghiệp|Kỹ thuật hàng hải|Giải phẫu 3D|Tuần hoàn máu|Y khoa và sinh nở|Du hành vũ trụ|Hệ thống tàu tương lai|Mô hình tàu xoay|So sánh kích thước 3D|Mô phỏng quỹ đạo|Hiệu ứng domino",
+  "Năng suất và đòn bẩy|Người que trên máy tính|Tư duy tối giản|Hỏi đáp lịch sử|Lịch sử bảng phấn|Bản đồ kiến thức|Logic người que|Cắt dán cổ điển|Sóng ánh kim|Chữ lưới Thụy Sĩ|Giao diện nhiễu kỹ thuật|Kính lỏng và chữ có chân|Truyện tranh giấy cắt|Chiến thuật thể thao|Hội thoại tiếng Anh hai giọng",
+]
+  .join("|")
+  .split("|");
+export const templateName = (t: TemplateItem) => labels[t.order - 1] || t.title;
+const group = (t: TemplateItem) => groups[parseInt(t.station) - 1] || t.stationTitle;
+const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("đ", "d");
+interface Props {
   open: boolean;
   onClose: () => void;
   templates: TemplateItem[];
   selectedStyle: string;
-  onSelect: (styleId: string) => void;
+  onSelect: (style: string) => void;
+  prompt: string;
+  aspect: string;
 }
-
 export function TemplatePickerModal({
   open,
   onClose,
   templates,
   selectedStyle,
   onSelect,
-}: TemplatePickerModalProps) {
+  prompt,
+  aspect,
+}: Props) {
   const [query, setQuery] = useState("");
-  const [activeStation, setActiveStation] = useState("all");
-
-  const stations = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const t of templates) {
-      if (!map.has(t.station)) map.set(t.station, t.stationTitle);
-    }
-    return [{ id: "all", label: `Tất cả (${templates.length})` }].concat(
-      Array.from(map.entries()).map(([id, label]) => ({ id, label })),
-    );
-  }, [templates]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return templates.filter((t) => {
-      if (activeStation !== "all" && t.station !== activeStation) return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q) ||
-        t.tagline.toLowerCase().includes(q) ||
-        t.stationTitle.toLowerCase().includes(q) ||
-        t.bestFor.some((b) => b.toLowerCase().includes(q))
-      );
-    });
-  }, [templates, activeStation, query]);
-
+  const [category, setCategory] = useState("all");
+  const [favorites, setFavorites] = useStored<string[]>("styles", []);
+  const [recent, setRecent] = useStored<string[]>("recent", []);
+  const [preview, setPreview] = useState<TemplateItem | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    if (!open || !node) return;
+    node.showModal();
+    node.querySelector("input")?.focus();
+    return () => node.close();
+  }, [open]);
+  useEffect(() => {
+    list.current?.scrollTo(0, 0);
+  }, [query, category]);
   if (!open) return null;
-
+  const tokens =
+    fold(prompt)
+      .match(/[a-z0-9]{2,}/g)
+      ?.filter(
+        (w) =>
+          ![
+            "tao",
+            "moi",
+            "cho",
+            "cua",
+            "mot",
+            "video",
+            "hay",
+            "ve",
+            "voi",
+            "nhung",
+            "trong",
+            "nguoi",
+          ].includes(w),
+      ) || [];
+  const words = new Set(tokens);
+  const ranks = new Map(
+    templates.map((t) => [
+      t.id,
+      fold(templateName(t) + " " + group(t) + " " + t.title)
+        .split(/[^a-z0-9]+/)
+        .filter((w) => words.has(w)).length,
+    ]),
+  );
+  const score = (t: TemplateItem) => ranks.get(t.id) || 0;
+  const filtered = templates.filter(
+    (t) =>
+      (category === "all" ||
+        category === group(t) ||
+        (category === "liked" && favorites.includes(t.id)) ||
+        (category === "recent" && recent.includes(t.id))) &&
+      fold(
+        [group(t), templateName(t), t.title, t.id, t.tagline, t.stationTitle, ...t.bestFor].join(" "),
+      ).includes(fold(query.trim())),
+  );
+  if (category === "recent") filtered.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id));
+  else if (tokens.length) filtered.sort((a, b) => score(b) - score(a));
+  function choose(id: string) {
+    if (id !== "auto") setRecent((old) => [id, ...old.filter((v) => v !== id)].slice(0, 12));
+    onSelect(id);
+    setPreview(null);
+    onClose();
+  }
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Thư viện 132 mẫu phong cách video"
+    <dialog
+      ref={dialog}
+      className="picker"
+      aria-label="Thư viện phong cách"
+      onCancel={(e) => {
+        if (preview) {
+          e.preventDefault();
+          setPreview(null);
+        } else onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialog.current) {
+          setPreview(null);
+          onClose();
+        }
+      }}
     >
-      <div
-        className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-cyan-400/25 bg-[#090d1a] shadow-[0_0_40px_rgba(34,211,238,0.18)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-sky-400/15 bg-[#0b1020] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-cyan-400" />
-            <h2 className="text-[13.5px] font-bold text-slate-100">
-              Chọn khung Template mẫu ({templates.length} mẫu)
-            </h2>
-            <span className="rounded bg-cyan-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
-              Khung màu & Bố cục sẵn
-            </span>
-          </div>
+      <div className="gallery">
+        <div className="cluster">
+          <strong>Phong cách video</strong>
+          <span className="badge">{templates.length} mẫu</span>
           <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng"
-            className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            title="Đóng"
+            className="icon ml-auto"
+            onClick={() => {
+              setPreview(null);
+              onClose();
+            }}
           >
-            <X className="h-4 w-4" />
+            <X />
           </button>
         </div>
-
-        <div className="space-y-2.5 border-b border-sky-400/10 bg-[#0c1224] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+        {preview ? (
+          <>
+            <div className="cluster">
+              <button className="icon" title="Quay lại" onClick={() => setPreview(null)}>
+                <ArrowLeft />
+              </button>
+              {templateName(preview)}
+            </div>
+            <iframe
+              title="Chuyển động mẫu"
+              src={"/styles/" + preview.id + "/demo/index.html?hud=0&aspect=" + encodeURIComponent(aspect)}
+              style={{ aspectRatio: aspect.replace(":", "/") }}
+            />
+            <button className="primary" onClick={() => choose(preview.id)}>
+              Áp dụng phong cách
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="searchStyles">
               <input
-                type="text"
+                className="field min-w-0"
+                aria-label="Tìm mẫu"
+                placeholder="Tìm chủ đề, phong cách…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Tìm theo tên, chủ đề (TikTok, 3D, map, SaaS, minimalist...)"
-                className="h-8 w-full rounded-md border border-sky-400/20 bg-[#12182b] pl-8 pr-3 text-[12px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
               />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onSelect("auto");
-                onClose();
-              }}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[11.5px] font-semibold transition ${
-                selectedStyle === "auto"
-                  ? "border-cyan-400 bg-cyan-400/15 text-cyan-300"
-                  : "border-sky-400/20 bg-[#12182b] text-slate-300 hover:border-cyan-400/50"
-              }`}
-            >
-              {selectedStyle === "auto" && <Check className="h-3.5 w-3.5" />}
-              <span>Tự động (AI tự chọn)</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {stations.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => setActiveStation(st.id)}
-                className={`rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition ${
-                  activeStation === st.id
-                    ? "border-cyan-400 bg-cyan-400/15 text-cyan-300"
-                    : "border-sky-400/15 bg-[#12182b] text-slate-400 hover:border-sky-400/35 hover:text-slate-200"
-                }`}
+              <select
+                aria-label="Nhóm phong cách"
+                className="field min-w-0"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
               >
-                {st.label}
+                <option value="all">Tất cả chủ đề</option>
+                <option value="liked">Yêu thích</option>
+                <option value="recent">Đã chọn gần đây</option>
+                {groups.map((g) => (
+                  <option key={g}>{g}</option>
+                ))}
+              </select>
+              <button className="secondary" onClick={() => choose("auto")}>
+                <Sparkles />
+                AI tự chọn
               </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((tpl) => {
-            const active = selectedStyle === tpl.id;
-            return (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => {
-                  onSelect(tpl.id);
-                  onClose();
-                }}
-                className={`group flex flex-col justify-between rounded-lg border p-3 text-left transition ${
-                  active
-                    ? "border-cyan-400 bg-cyan-400/10 shadow-[0_0_16px_rgba(34,211,238,0.2)]"
-                    : "border-sky-400/15 bg-[#0f1629] hover:border-cyan-400/50 hover:bg-[#131c33]"
-                }`}
-              >
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] font-semibold text-cyan-400/90">
-                      #{String(tpl.order).padStart(2, "0")} · {tpl.stationTitle}
-                    </span>
-                    {active && <Check className="h-3.5 w-3.5 shrink-0 text-cyan-400" />}
-                  </div>
-                  <div className="text-[12.5px] font-bold text-slate-100 group-hover:text-cyan-200">
-                    {tpl.title}
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
-                    {tpl.tagline}
-                  </p>
-                </div>
-
-                <div className="mt-2.5 space-y-1.5 pt-2 border-t border-sky-400/10">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1" title={`Bảng màu: ${tpl.palette.join(", ")}`}>
-                      {tpl.palette.map((hex) => (
-                        <span
-                          key={hex}
-                          className="h-3.5 w-3.5 rounded-sm border border-white/15"
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </div>
-                    <span className="rounded bg-[#12182b] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400">
-                      {tpl.bgm}
-                    </span>
-                  </div>
-                  {tpl.bestFor[0] && (
-                    <div className="truncate text-[10px] text-slate-500">
-                      Phù hợp: {tpl.bestFor[0]}
-                    </div>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-          {filtered.length === 0 && (
-            <div className="col-span-full py-10 text-center text-[12px] text-slate-500">
-              Không tìm thấy template phù hợp với "{query}".
             </div>
-          )}
-        </div>
+            <div ref={list} className="styleGrid">
+              {filtered.map((t, i) => (
+                <article key={t.id} className={selectedStyle === t.id ? "chosen" : ""}>
+                  <button
+                    className="styleThumb"
+                    title={"Xem chuyển động · " + templateName(t)}
+                    onClick={() => setPreview(t)}
+                  >
+                    <img loading="lazy" src={"/assets/templates/" + t.id + ".jpg"} alt={t.title} />
+                    <Play />
+                  </button>
+                  <div className="cluster">
+                    <button
+                      className="styleName"
+                      title={t.title}
+                      onClick={() => choose(t.id)}
+                      aria-pressed={selectedStyle === t.id}
+                    >
+                      <span className="muted">
+                        {category === "all" && i < 3 && score(t) > 0 ? "Gợi ý cho bạn" : group(t)}
+                      </span>
+                      <strong>
+                        {selectedStyle === t.id && <Check />}
+                        {templateName(t)}
+                      </strong>
+                    </button>
+                    <button
+                      className="icon heart"
+                      aria-pressed={favorites.includes(t.id)}
+                      title="Yêu thích"
+                      onClick={() =>
+                        setFavorites((v) => (v.includes(t.id) ? v.filter((x) => x !== t.id) : [t.id, ...v]))
+                      }
+                    >
+                      <Heart />
+                    </button>
+                  </div>
+                </article>
+              ))}
+              {!filtered.length && <p className="col-span-full muted">Không tìm thấy mẫu phù hợp.</p>}
+            </div>
+          </>
+        )}
       </div>
-    </div>
+    </dialog>
   );
 }
